@@ -8,6 +8,8 @@
 
 Scrobgoblin is a small, fast Rust service (built on [axum](https://github.com/tokio-rs/axum)) that sits between your self-hosted media servers and your scrobbling services. It exposes a **ListenBrainz-compatible API**, so anything that already knows how to scrobble to ListenBrainz — Navidrome included — can point at Scrobgoblin instead just by changing a URL. It also accepts native Plex and Jellyfin webhooks directly. Every play event is normalized and fanned out — concurrently — to Koito, ListenBrainz, and Last.fm.
 
+There's no database and nothing persisted to disk — a single small binary holding request state in memory only, so it runs comfortably alongside the rest of a self-hosted media stack without adding meaningful resource overhead.
+
 ## Why
 
 If you run more than one media server, you've probably hit this: each server wants its own scrobbling configuration, and each scrobble target (ListenBrainz, Last.fm, Koito) wants its own plugin or API integration per server. That's a lot of separate integrations to keep track of.
@@ -144,6 +146,31 @@ Each source has its own optional token-based auth, disabled by default:
 
 Leaving a `webhook_token` unset (or blank) allows all requests for that source — reasonable for deployments where the port is only reachable over a trusted internal network (e.g. a Docker Compose bridge network not exposed to the internet). If you expose Scrobgoblin externally, set a token for every source you use. Worst case without auth is spam scrobbles — no upstream credentials are ever exposed through the webhook interface.
 
+## Architecture
+
+Every play event flows through the same three-stage pipeline, regardless of where it came from:
+
+```
+sources/*.rs   →   event.rs   →   targets/*.rs
+(parse the         (one normalized   (submit to each
+ upstream           internal event)   configured target,
+ webhook)                             concurrently)
+```
+
+- **`sources/`** — one parser per upstream webhook format (Navidrome's ListenBrainz-shaped JSON, Plex's multipart form payload, Jellyfin's notification JSON). Each converts its own format into the same internal `PlayEvent` / `NowPlayingEvent`.
+- **`targets/`** — one implementation per downstream scrobbling service, behind a shared `ScrobbleTarget` trait. A target only has to implement `name()` and `submit()`; retry-with-backoff and now-playing support come from the trait's default methods unless a target needs to override them.
+- Sources never know about targets and targets never know about sources — `event.rs` is the only thing both sides depend on.
+
+### Adding a new target
+
+A new scrobble target is additive — nothing existing has to change:
+
+1. Implement `ScrobbleTarget` for a new struct in `src/targets/` (`name()` + `submit()` is enough to start).
+2. Add it to `build_targets()` in `src/targets/mod.rs`, gated on its own config section.
+3. Add its config struct to `src/config.rs`.
+
+Fan-out, retry, and now-playing dispatch all work automatically, because they're written against the trait, not against any specific target.
+
 ## Building
 
 ```bash
@@ -157,7 +184,7 @@ docker build -t scrobgoblin:latest .
 cargo test
 ```
 
-75 tests covering source parsers (Navidrome/Plex/Jellyfin), all three scrobble targets, threshold filtering, retry/backoff, and fan-out dispatch. CI runs the full suite plus `cargo clippy` and `cargo fmt --check` on every push.
+75 tests covering source parsers (Navidrome/Plex/Jellyfin), all three scrobble targets, threshold filtering, retry/backoff, and fan-out dispatch. HTTP calls to targets are mocked (via `mockito`), so the full suite runs offline — no live Koito, ListenBrainz, or Last.fm credentials are needed. CI runs the full suite plus `cargo clippy` and `cargo fmt --check` on every push.
 
 ## License
 
