@@ -10,6 +10,8 @@ use async_trait::async_trait;
 use std::sync::Arc;
 use tokio::time::{sleep, Duration};
 
+// async_trait's expansion trips clippy::double_must_use on newer toolchains.
+#[allow(clippy::double_must_use)]
 #[async_trait]
 pub trait ScrobbleTarget: Send + Sync {
     fn name(&self) -> &'static str;
