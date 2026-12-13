@@ -19,16 +19,21 @@ concurrency:
 # runner here, which left every Forgejo run waiting forever.
 #
 # Trust model: this repo is public, and devmac is a host runner on the developer's Mac. A fork
-# PR's code (build.rs, tests) would run there with that user's access, so PR jobs run only when
-# the repo owner opened the PR. Gating on the head repo is not enough: an AGit PR
-# (`git push origin HEAD:refs/for/main`) needs only read access, yet its head is this repo.
-# Pushes to main need write access. Other people's PRs get no CI here: review their code before
+# PR's code (build.rs, tests) would run there with that user's access, so a PR job runs only
+# when all three hold: the head branch is in this repo, the owner opened the PR, and the owner
+# triggered this run (`actor`, which also covers later pushes to the branch). The head-repo check
+# alone is not enough: an AGit PR (`git push origin HEAD:refs/for/main`) needs only read access,
+# yet its head is this repo. Pushes to main need write access. Other people's PRs get no CI here: review their code before
 # running it locally. Revisit (an isolated, ephemeral runner or a separate unprivileged user for
 # PRs) before accepting outside contributions routinely.
 
 jobs:
   check:
-    if: github.event_name == 'push' || github.event.pull_request.user.login == github.repository_owner
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.user.login == github.repository_owner &&
+       github.actor == github.repository_owner)
     runs-on: devmac
     timeout-minutes: 20
     steps:
