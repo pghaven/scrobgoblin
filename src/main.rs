@@ -42,7 +42,11 @@ async fn main() -> anyhow::Result<()> {
     } else {
         for user in users.users() {
             let names: Vec<&str> = user.targets.iter().map(|t| t.name()).collect();
-            println!("User {}: {}", user.name, names.join(", "));
+            if names.is_empty() {
+                println!("User {}: (no targets)", user.name);
+            } else {
+                println!("User {}: {}", user.name, names.join(", "));
+            }
         }
     }
 

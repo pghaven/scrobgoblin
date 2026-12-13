@@ -161,7 +161,8 @@ fn plex_user(state: &AppState, payload: &sources::plex::PlexPayload) -> Option<A
     let user = state.users.by_plex_user(title);
     if user.is_none() {
         match title {
-            Some(t) => eprintln!("[SKIP] plex: unknown user \"{}\"", t),
+            // Debug-format the untrusted name so it can't forge log lines.
+            Some(t) => eprintln!("[SKIP] plex: unknown user {:?}", t),
             None => eprintln!("[SKIP] plex: event has no Account title"),
         }
     }
@@ -176,7 +177,7 @@ fn jellyfin_user(
     let user = state.users.by_jellyfin_user(payload.user.as_deref());
     if user.is_none() {
         match payload.user.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
-            Some(n) => eprintln!("[SKIP] jellyfin: unknown user \"{}\"", n),
+            Some(n) => eprintln!("[SKIP] jellyfin: unknown user {:?}", n),
             None => eprintln!(
                 "[SKIP] jellyfin: webhook has no User field — add \"User\": \"{{{{NotificationUsername}}}}\" to the webhook template"
             ),
@@ -652,11 +653,15 @@ jellyfin_user = "sam"
     }
 
     fn plex_scrobble_request(account: Option<&str>) -> http::Request<Body> {
+        plex_request("media.scrobble", account)
+    }
+
+    fn plex_request(event: &str, account: Option<&str>) -> http::Request<Body> {
         let account = account
             .map(|t| format!(r#","Account":{{"title":"{t}"}}"#))
             .unwrap_or_default();
         let json = format!(
-            r#"{{"event":"media.scrobble","Metadata":{{"grandparentTitle":"Radiohead","parentTitle":"OK Computer","title":"Karma Police","duration":264000}}{account}}}"#
+            r#"{{"event":"{event}","Metadata":{{"grandparentTitle":"Radiohead","parentTitle":"OK Computer","title":"Karma Police","duration":264000}}{account}}}"#
         );
         let body = format!(
             "--testboundary\r\nContent-Disposition: form-data; name=\"payload\"\r\n\r\n{json}\r\n--testboundary--"
@@ -670,11 +675,16 @@ jellyfin_user = "sam"
     }
 
     fn jellyfin_stop_request(user: Option<&str>) -> http::Request<Body> {
+        jellyfin_request("PlaybackStop", user)
+    }
+
+    /// A Jellyfin webhook carrying the multi-user fixture's token header.
+    fn jellyfin_request(notification: &str, user: Option<&str>) -> http::Request<Body> {
         let user = user
             .map(|u| format!(r#","User":"{u}""#))
             .unwrap_or_default();
         let json = format!(
-            r#"{{"NotificationType":"PlaybackStop","Artist":"Radiohead","Album":"OK Computer","Name":"Karma Police","RunTimeTicks":2640000000,"PlaybackPositionTicks":2600000000{user}}}"#
+            r#"{{"NotificationType":"{notification}","Artist":"Radiohead","Album":"OK Computer","Name":"Karma Police","RunTimeTicks":2640000000,"PlaybackPositionTicks":2600000000{user}}}"#
         );
         http::Request::builder()
             .method("POST")
@@ -862,5 +872,119 @@ jellyfin_user = "sam"
         assert_eq!(response.status(), StatusCode::OK);
         wait_until_matched(&m).await;
         m.assert_async().await;
+    }
+
+    // ---- legacy Navidrome auth over HTTP ----
+
+    fn legacy_navidrome_app() -> Router {
+        // No targets, so an accepted scrobble fans out to nobody.
+        app_from_toml("[server]\nport = 1\nwebhook_token = \"legacy-secret\"\n")
+    }
+
+    #[tokio::test]
+    async fn legacy_navidrome_right_token_200() {
+        let response = legacy_navidrome_app()
+            .oneshot(navidrome_request(Some("Token legacy-secret")))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await["status"], "ok");
+    }
+
+    #[tokio::test]
+    async fn legacy_navidrome_wrong_token_401() {
+        let response = legacy_navidrome_app()
+            .oneshot(navidrome_request(Some("Token wrong")))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn legacy_navidrome_missing_header_401() {
+        let response = legacy_navidrome_app()
+            .oneshot(navidrome_request(None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    // ---- multi-user Jellyfin: unidentified plays reach nobody ----
+
+    async fn jellyfin_user_reaches_nobody(user: &str) {
+        let mut server = mockito::Server::new_async().await;
+        let any = server
+            .mock("POST", KOITO_PATH)
+            .expect(0)
+            .create_async()
+            .await;
+        let app = app_from_toml(&multi_user_toml(&server.url()));
+        let response = app
+            .oneshot(jellyfin_stop_request(Some(user)))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_no_fanout(&any).await;
+    }
+
+    #[tokio::test]
+    async fn jellyfin_unknown_user_200_no_fanout() {
+        jellyfin_user_reaches_nobody("stranger").await;
+    }
+
+    #[tokio::test]
+    async fn jellyfin_empty_user_200_no_fanout() {
+        jellyfin_user_reaches_nobody("").await;
+    }
+
+    // ---- multi-user now-playing routing ----
+
+    async fn koito_now_playing_mock(
+        server: &mut mockito::Server,
+        api_key: &str,
+        hits: usize,
+    ) -> mockito::Mock {
+        server
+            .mock("POST", KOITO_PATH)
+            .match_header("authorization", format!("Token {api_key}").as_str())
+            .match_body(mockito::Matcher::Regex(
+                r#""listen_type":"playing_now""#.into(),
+            ))
+            .with_status(200)
+            .expect(hits)
+            .create_async()
+            .await
+    }
+
+    #[tokio::test]
+    async fn plex_now_playing_goes_only_to_account_owner() {
+        let mut server = mockito::Server::new_async().await;
+        let paul = koito_now_playing_mock(&mut server, "koito-paul", 1).await;
+        let sam = koito_now_playing_mock(&mut server, "koito-sam", 0).await;
+        let app = app_from_toml(&multi_user_toml(&server.url()));
+        let response = app
+            .oneshot(plex_request("media.play", Some("paulg")))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        wait_until_matched(&paul).await;
+        assert_no_fanout(&sam).await;
+        paul.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn jellyfin_now_playing_goes_only_to_user() {
+        let mut server = mockito::Server::new_async().await;
+        let paul = koito_now_playing_mock(&mut server, "koito-paul", 0).await;
+        let sam = koito_now_playing_mock(&mut server, "koito-sam", 1).await;
+        let app = app_from_toml(&multi_user_toml(&server.url()));
+        let response = app
+            .oneshot(jellyfin_request("PlaybackStart", Some("sam")))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        wait_until_matched(&sam).await;
+        assert_no_fanout(&paul).await;
+        sam.assert_async().await;
     }
 }
