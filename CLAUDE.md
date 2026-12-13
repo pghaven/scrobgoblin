@@ -20,6 +20,8 @@ command: ["/bin/sh", "-c", "cd /conf && exec /app/scrobgoblin"]
 
 This project is hosted on Forgejo at forgejo.geary.quest. Use standard `git push` — never `gh` CLI. The `fj` CLI may be used for issues/PRs if needed.
 
+**CI:** Forgejo runs `.forgejo/workflows/ci.yml` (fmt, clippy, test) on the `devmac` host runner for PRs and pushes to `main`. Never use `minimac` for Rust builds (its 6 GB VM runs out of memory). `.github/workflows/ci.yml` is only for the GitHub mirror: Forgejo ignores it while `.forgejo/workflows` exists, and its `ubuntu-latest` label has no Forgejo runner. There is no deploy job; deploys are manual `docker compose` on minimac.
+
 ## Common Commands
 
 ```bash
