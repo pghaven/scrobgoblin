@@ -6,7 +6,7 @@
 
 **Status:** Implemented 2026-05-31.
 
-The `validate-token` and `submit-listens` handlers now check the `Authorization: Token <value>` header against `server.webhook_token` in `config.toml`. This matches the token Navidrome already sends via `ND_LISTENBRAINZ_APIKEY`. If the token is unset, all requests are allowed (safe for internal-only deployments). If set, mismatched requests receive HTTP 401.
+The `validate-token` and `submit-listens` handlers now check the `Authorization: Token <value>` header against `server.webhook_token` in `config.toml`. This matches the token Navidrome already sends via `ND_LISTENBRAINZ_APIKEY`. (Historical note: `ND_LISTENBRAINZ_APIKEY` is not how it works today. In legacy mode the token is the one entered in Navidrome → Personal → ListenBrainz; see README.) If the token is unset, all requests are allowed (safe for internal-only deployments). If set, mismatched requests receive HTTP 401.
 
 This closes the public-exposure risk from the Traefik routing at `https://scrobgoblin.geary.quest`.
 
@@ -42,6 +42,16 @@ Both default to open (all requests allowed) when the section is absent from `con
 - **Koito:** default `false` — enable once Koito deduplication is confirmed
 
 If a flag is omitted from config, defaults apply. Failures are logged with `[NOW-FAIL]` prefix and not retried.
+
+---
+
+## ✅ Done — Multi-user support
+
+**Status:** Implemented 2026-12-13. Pending production verification.
+
+Each person can scrobble to their own Koito / ListenBrainz / Last.fm accounts. Users are `[[users]]` entries in `config.toml`; a play is attributed from data the source already sends (Navidrome per-user token, Plex `Account.title`, Jellyfin `User` template field) and fanned out only to that user's targets. Unidentified plays are dropped, never sent to a default user. `scrobgoblin lastfm-auth` obtains per-user Last.fm session keys. Configs with no `[[users]]` keep working unchanged (legacy single-user mode). Startup validation fails fast on ambiguous config, including a Plex/Jellyfin user without the matching server `webhook_token`.
+
+Remaining before it is live: capture real Plex and Jellyfin webhooks per user type to confirm the identity fields, then deploy and migrate (see `HANDOFF.md` Session 7).
 
 ---
 

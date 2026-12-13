@@ -12,7 +12,9 @@ pub struct Config {
     #[serde(default)]
     pub listenbrainz: Option<ListenBrainzConfig>,
     #[serde(default)]
-    pub lastfm: Option<LastFmConfig>,
+    pub lastfm: Option<LastFmAppConfig>,
+    #[serde(default)]
+    pub users: Vec<UserConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -47,6 +49,52 @@ pub struct ListenBrainzConfig {
     pub forward_now_playing: Option<bool>,
 }
 
+/// The `[lastfm]` section: app credentials, plus an optional legacy
+/// single-user session key.
+#[derive(Debug, Clone, Deserialize)]
+pub struct LastFmAppConfig {
+    pub api_key: String,
+    pub shared_secret: String,
+    pub session_key: Option<String>,
+    pub forward_now_playing: Option<bool>,
+}
+
+impl LastFmAppConfig {
+    /// Combine the app credentials with one user's session key.
+    pub fn with_session(
+        &self,
+        session_key: &str,
+        forward_now_playing: Option<bool>,
+    ) -> LastFmConfig {
+        LastFmConfig {
+            api_key: self.api_key.clone(),
+            shared_secret: self.shared_secret.clone(),
+            session_key: session_key.to_string(),
+            forward_now_playing,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UserConfig {
+    pub name: String,
+    pub navidrome_token: Option<String>,
+    pub plex_user: Option<String>,
+    pub jellyfin_user: Option<String>,
+    pub koito: Option<KoitoConfig>,
+    pub listenbrainz: Option<ListenBrainzConfig>,
+    pub lastfm: Option<UserLastFmConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UserLastFmConfig {
+    pub session_key: String,
+    pub forward_now_playing: Option<bool>,
+}
+
+/// A target's resolved runtime config (app credentials + a session key).
 #[derive(Debug, Clone, Deserialize)]
 pub struct LastFmConfig {
     pub api_key: String,
@@ -82,6 +130,93 @@ session_key = "lfm-session"
         assert_eq!(cfg.koito.unwrap().base_url, "http://koito.example.com");
         assert_eq!(cfg.listenbrainz.unwrap().user_token, "lb-token");
         assert_eq!(cfg.lastfm.unwrap().api_key, "lfm-key");
+    }
+
+    #[test]
+    fn parses_multi_user_config() {
+        let cfg: Config = toml::from_str(
+            r#"
+[server]
+port = 4567
+[lastfm]
+api_key = "app-key"
+shared_secret = "app-secret"
+[[users]]
+name = "paul"
+navidrome_token = "tok-paul"
+plex_user = "paulg"
+jellyfin_user = "paul"
+  [users.listenbrainz]
+  user_token = "lb-paul"
+  [users.lastfm]
+  session_key = "sk-paul"
+[[users]]
+name = "sam"
+navidrome_token = "tok-sam"
+"#,
+        )
+        .expect("should parse");
+        assert_eq!(cfg.users.len(), 2);
+        assert_eq!(cfg.users[0].plex_user.as_deref(), Some("paulg"));
+        assert_eq!(cfg.users[0].lastfm.as_ref().unwrap().session_key, "sk-paul");
+        assert!(cfg.users[1].koito.is_none());
+        assert!(cfg.lastfm.unwrap().session_key.is_none());
+    }
+
+    #[test]
+    fn legacy_config_has_no_users() {
+        let cfg: Config = toml::from_str(
+            r#"
+[server]
+port = 4567
+
+[lastfm]
+api_key = "lfm-key"
+shared_secret = "lfm-secret"
+session_key = "lfm-session"
+"#,
+        )
+        .expect("should parse");
+        assert!(cfg.users.is_empty());
+        assert_eq!(
+            cfg.lastfm.unwrap().session_key.as_deref(),
+            Some("lfm-session")
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_key_in_user() {
+        let err = toml::from_str::<Config>(
+            r#"
+[server]
+port = 4567
+[[users]]
+name = "paul"
+plex_users = "paulg"
+"#,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("plex_users"));
+    }
+
+    #[test]
+    fn with_session_combines_app_and_user_credentials() {
+        let app = LastFmAppConfig {
+            api_key: "a".into(),
+            shared_secret: "s".into(),
+            session_key: None,
+            forward_now_playing: None,
+        };
+        let c = app.with_session("sk", Some(false));
+        assert_eq!(
+            (
+                c.api_key.as_str(),
+                c.shared_secret.as_str(),
+                c.session_key.as_str(),
+                c.forward_now_playing
+            ),
+            ("a", "s", "sk", Some(false))
+        );
     }
 
     #[test]

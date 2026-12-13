@@ -1,34 +1,90 @@
+# Multi-user setup: one [[users]] entry per person, each with their own
+# targets. Every play is sent only to the user it is attributed to. Plays
+# that can't be attributed are dropped, never sent to a default user.
+#
+# If there are no [[users]] entries, Scrobgoblin runs in single-user (legacy)
+# mode instead; see the commented block at the bottom of this file.
+
 [server]
 port = 4567
-# Set this to the same value as ND_LISTENBRAINZ_APIKEY in Navidrome.
-# All requests to /1/submit-listens and /1/validate-token must then carry
-# Authorization: Token <webhook_token>. Omit or leave blank to allow all
-# requests (safe only if the port is not reachable from the internet).
-webhook_token = "your-webhook-token"
+# Do not set webhook_token here in multi-user mode (startup fails if you do).
+# Navidrome auth comes from each user's navidrome_token below.
 
 [plex]
 # Embed this token in your Plex webhook URL:
-#   http://scroblin:4567/webhooks/plex/your-plex-secret
-# The token segment is required even with no auth — use any value (e.g., "open").
-# webhook_token = "your-plex-secret"
+#   http://scrobgoblin:4567/webhooks/plex/plex-secret
+# Required whenever a user sets plex_user (startup fails otherwise): Plex plays
+# are attributed by the user name in the webhook body, so this token is what
+# stops anyone who can reach the port from forging plays as another user.
+webhook_token = "plex-secret"
 
 [jellyfin]
-# In Jellyfin's webhook plugin, add header: X-Scroblin-Token: your-jellyfin-secret
-# webhook_token = "your-jellyfin-secret"
+# In Jellyfin's webhook plugin, add header: X-Scroblin-Token: jellyfin-secret
+# Required whenever a user sets jellyfin_user, for the same reason as Plex.
+webhook_token = "jellyfin-secret"
 
-# [koito], [listenbrainz], and [lastfm] are all optional — omit any section
-# entirely to disable scrobbling to that target.
-[koito]
-base_url = "http://koito.yourdomain.com"
-api_key  = "your-koito-api-key"
-# forward_now_playing = false  # default false — enable only after confirming Koito deduplicates
-
-[listenbrainz]
-user_token = "your-listenbrainz-token"
-# forward_now_playing = true   # default true
-
+# Last.fm application credentials, shared by all users. Each user's own
+# session_key goes in their [users.lastfm] (get one with `scrobgoblin lastfm-auth`).
 [lastfm]
 api_key       = "your-lastfm-api-key"
 shared_secret = "your-lastfm-shared-secret"
-session_key   = "your-lastfm-session-key"
-# forward_now_playing = true   # default true
+
+[[users]]
+name            = "alice"
+# A random string you generate (e.g. `openssl rand -hex 16`), NOT her real
+# ListenBrainz token. Alice enters it in Navidrome -> Personal -> ListenBrainz.
+navidrome_token = "random-string-1"
+plex_user       = "alice"          # matches Plex Account.title (case-insensitive)
+jellyfin_user   = "alice"          # matches the Jellyfin User field (case-insensitive)
+
+  [users.listenbrainz]
+  user_token = "alice-listenbrainz-token"
+  # forward_now_playing = true       # default true
+
+  [users.koito]
+  base_url = "https://koito.example.com"
+  api_key  = "alice-koito-api-key"
+  # forward_now_playing = false      # default false
+
+  [users.lastfm]
+  session_key = "alice-lastfm-session-key"
+  # forward_now_playing = true       # default true
+
+[[users]]
+name            = "bob"
+navidrome_token = "random-string-2"   # every identifier is optional; use the ones this person needs
+
+  [users.listenbrainz]
+  user_token = "bob-listenbrainz-token"
+
+# --- Single-user (legacy) mode ---------------------------------------------
+# Remove the [[users]] entries above (and the per-user sections) and use this
+# instead. The one implicit user matches every play from every source.
+#
+# [server]
+# port = 4567
+# # The token entered in Navidrome -> Personal -> ListenBrainz. All requests to
+# # /1/submit-listens and /1/validate-token must carry
+# # Authorization: Token <webhook_token>. Omit the key to allow all requests
+# # (safe only if the port is not reachable from the internet); a blank value
+# # is a startup error.
+# webhook_token = "your-webhook-token"
+#
+# # [plex] and [jellyfin] webhook_token work as above (optional here).
+#
+# # [koito], [listenbrainz], and [lastfm] are all optional; omit any section
+# # to disable scrobbling to that target.
+# [koito]
+# base_url = "https://koito.example.com"
+# api_key  = "your-koito-api-key"
+# # forward_now_playing = false
+#
+# [listenbrainz]
+# user_token = "your-listenbrainz-token"
+# # forward_now_playing = true
+#
+# [lastfm]
+# api_key       = "your-lastfm-api-key"
+# shared_secret = "your-lastfm-shared-secret"
+# session_key   = "your-lastfm-session-key"   # required in legacy mode
+# # forward_now_playing = true

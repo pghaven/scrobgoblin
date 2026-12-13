@@ -2,6 +2,8 @@
 
 ## Current Status (2026-05-31)
 
+> Update 2026-12-13: multi-user support is built (Session 7), pending production verification.
+
 Scrobgoblin is deployed and working at `http://scrobgoblin:4567` (internal) / `https://scrobgoblin.geary.quest` (external via Traefik). Navidrome is configured to use it as its ListenBrainz endpoint. All three targets (Koito, ListenBrainz, Last.fm) are receiving scrobbles and now-playing notifications successfully. Memory footprint is ~8 MB, CPU is ~0% at idle.
 
 ---
@@ -146,7 +148,7 @@ Code is deployed. **Production testing not yet complete** — user is testing Pl
 - Config: `./config.toml` mounted read-only at `/app/config.toml`
 - Network: `proxiable` (Traefik), plus `extra_hosts: koito.geary.quest:host-gateway` for internal routing
 - No mem_limit set — footprint is ~8 MB, well within safe range
-- Navidrome env vars: `ND_LISTENBRAINZ_BASEURL=http://host.docker.internal:4567`, `ND_LISTENBRAINZ_APIKEY=<webhook_token value>`
+- Navidrome env vars: `ND_LISTENBRAINZ_BASEURL=http://host.docker.internal:4567`, `ND_LISTENBRAINZ_APIKEY=<webhook_token value>` (historical: `ND_LISTENBRAINZ_APIKEY` is no longer how the token is set. In legacy mode the token is the one entered in Navidrome → Personal → ListenBrainz; see README.)
 
 ## Session 6 — README Overhaul, License, and GitHub CI (2026-07-22)
 
@@ -183,11 +185,37 @@ Added a `![Rust Edition](...)` badge to README (commit `1ca635f`, pushed). Chose
 
 ---
 
+## Session 7 — Multi-User Support (2026-12-13)
+
+Each family member now scrobbles to their own Koito / ListenBrainz / Last.fm accounts. Design: `docs/superpowers/specs/2026-12-13-multi-user-design.md`; plan: `docs/superpowers/plans/`. Built on branch `multi-user-support`. **Status: pending production verification** (Task 7: capture real Plex/Jellyfin webhooks per user type, then deploy).
+
+### What was built
+
+- **`[[users]]` in `config.toml`**: each user has `name`, optional `navidrome_token` / `plex_user` / `jellyfin_user`, and optional `[users.koito]`, `[users.listenbrainz]`, `[users.lastfm]`. Top-level `[lastfm]` now holds only the app's `api_key` + `shared_secret`; the per-user `session_key` lives under `[users.lastfm]`.
+- **`UserDirectory`** (`src/users.rs`): resolves the user from the Navidrome token (exact), Plex `Account.title` and Jellyfin `User` (both case-insensitive), validates the config at startup, and builds each user's targets. `AppState` holds it instead of a flat target list; handlers fan out only to the resolved user's targets.
+- **Unidentified plays are never sent to a default user**: Navidrome `401`; Plex/Jellyfin `200` plus `[SKIP] ... unknown user` log.
+- **Legacy mode**: no `[[users]]` means one implicit user (`scrobgoblin`) matching everything, using the top-level sections and `server.webhook_token` exactly as before (except `[lastfm]` must have `session_key`, with a clear error if missing).
+- **`scrobgoblin lastfm-auth`** (`src/lastfm_auth.rs`): obtains a Last.fm session key and prints a `[users.lastfm]` snippet. Docker form: `docker exec -it scrobgoblin sh -c 'cd /conf && /app/scrobgoblin lastfm-auth'`.
+- **Jellyfin template** gains `"User": "{{NotificationUsername}}",`.
+- **Startup validation** also refuses a user with `plex_user` when `[plex].webhook_token` is unset or blank, and likewise `jellyfin_user` with `[jellyfin].webhook_token`: Plex/Jellyfin plays are attributed by the user name in the body, so the server-wide token is what stops someone who can reach the port from forging plays.
+
+### Migration for the live deployment
+
+Reuse the current `server.webhook_token` as Paul's `navidrome_token` (his Navidrome profile needs no change), then delete `server.webhook_token`, move `[koito]` / `[listenbrainz]` / Last.fm `session_key` under his `[[users]]` entry, and set non-blank `[plex]` / `[jellyfin]` tokens before adding `plex_user` / `jellyfin_user`. Each other user gets a generated `navidrome_token` (`openssl rand -hex 16`) to enter in Navidrome.
+
+### Still to do (pending production verification)
+
+1. Capture one real webhook per source and user type (Plex owner, Plex shared/managed user, Jellyfin `PlaybackStart`/`PlaybackStop`) and confirm `Account.title` and `User` hold what the design assumes. This gates go-live; misattribution is the main anti-goal.
+2. Deploy, then confirm each user's plays land only in their own accounts.
+
+---
+
 ## Next Steps
 
-1. **Complete Plex/Jellyfin auth testing** — configure tokens in production `config.toml`, set webhook URLs/headers in each client, verify scrobbles flow through and 401s appear on mismatched tokens (see Session 5 for exact config steps)
-2. **Koito now-playing** — test Koito deduplication behaviour, then enable `forward_now_playing = true` in `config.toml` under `[koito]` if confirmed safe
-3. **Test Plex scrobbles** (#4) and **Test Jellyfin scrobbles** (#5) — neither source has been tested in production yet
-4. **Structured logging** (`tracing` crate) — nice-to-have for log aggregation
-5. **Test-count badge** — deferred; needs CI plumbing to parse `cargo test` output and push to a badge service (or a coverage tool)
-6. **Optional: code coverage badge** (`cargo-tarpaulin`/Codecov) — explicitly deferred, not yet started
+1. **Verify multi-user support in production** (Session 7): real Plex/Jellyfin payloads, then deploy
+2. **Complete Plex/Jellyfin auth testing** — configure tokens in production `config.toml`, set webhook URLs/headers in each client, verify scrobbles flow through and 401s appear on mismatched tokens (see Session 5 for exact config steps)
+3. **Koito now-playing** — test Koito deduplication behaviour, then enable `forward_now_playing = true` in `config.toml` under `[koito]` if confirmed safe
+4. **Test Plex scrobbles** (#4) and **Test Jellyfin scrobbles** (#5) — neither source has been tested in production yet
+5. **Structured logging** (`tracing` crate) — nice-to-have for log aggregation
+6. **Test-count badge** — deferred; needs CI plumbing to parse `cargo test` output and push to a badge service (or a coverage tool)
+7. **Optional: code coverage badge** (`cargo-tarpaulin`/Codecov) — explicitly deferred, not yet started
