@@ -168,6 +168,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn get_session_signs_request_with_token() {
+        // The signature covers api_key, method and token (not format/api_sig).
+        let mut params = BTreeMap::new();
+        params.insert("api_key".to_string(), "key".to_string());
+        params.insert("method".to_string(), "auth.getSession".to_string());
+        params.insert("token".to_string(), "tok".to_string());
+        let sig = build_signature(&params, "secret");
+
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/2.0/")
+            .match_body(mockito::Matcher::AllOf(vec![
+                mockito::Matcher::UrlEncoded("method".into(), "auth.getSession".into()),
+                mockito::Matcher::UrlEncoded("token".into(), "tok".into()),
+                mockito::Matcher::UrlEncoded("api_key".into(), "key".into()),
+                mockito::Matcher::UrlEncoded("api_sig".into(), sig),
+            ]))
+            .with_status(200)
+            .with_body(r#"{"session":{"name":"paulg","key":"sk1","subscriber":0}}"#)
+            .create_async()
+            .await;
+
+        let client = reqwest::Client::new();
+        get_session(&server.url(), "key", "secret", "tok", &client)
+            .await
+            .unwrap();
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
     async fn get_session_unauthorized_token_errors() {
         let mut server = mockito::Server::new_async().await;
         server
