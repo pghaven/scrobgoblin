@@ -1,0 +1,77 @@
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+# CI only (no deploy), so a newer push may cancel an older run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Runs on `devmac`, the development Mac's host runner. Never on minimac: Rust builds in its
+# 6 GB Colima VM run its other containers out of memory.
+#
+# Forgejo uses this directory and ignores .github/workflows when this one exists. The GitHub
+# workflow there stays for the GitHub mirror (README badge); its `ubuntu-latest` label has no
+# runner here, which left every Forgejo run waiting forever.
+#
+# Trust model: this repo is public, and devmac is a host runner on the developer's Mac. A fork
+# PR's code (build.rs, tests) would run there with that user's access, so a PR job runs only
+# when all three hold: the head branch is in this repo, the owner opened the PR, and the owner
+# triggered this run (`actor`, which also covers later pushes to the branch). The head-repo check
+# alone is not enough: an AGit PR (`git push origin HEAD:refs/for/main`) needs only read access,
+# yet its head is this repo. Pushes to main need write access. Other people's PRs get no CI here: review their code before
+# running it locally. Revisit (an isolated, ephemeral runner or a separate unprivileged user for
+# PRs) before accepting outside contributions routinely.
+
+jobs:
+  check:
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.user.login == github.repository_owner &&
+       github.actor == github.repository_owner)
+    runs-on: devmac
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        env:
+          TOKEN: ${{ github.token }}
+          SERVER: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          # Host runner reuses the workspace: start from a clean repo each run.
+          rm -rf .git
+          git init -q .
+          # Auth header via env, not argv, so it never shows in `ps`.
+          # tr: GNU base64 (first on the runner's PATH) wraps at 76 columns.
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader
+          export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          fetch() { git fetch -q "$SERVER/$REPO" "$1"; }
+          have_sha() { git cat-file -e "$SHA^{commit}" 2>/dev/null; }
+          fetch "$REF" || true
+          have_sha || fetch "$SHA" || true
+          have_sha || { echo "commit $SHA not reachable from $SERVER/$REPO"; exit 1; }
+          git checkout -qf "$SHA"
+          test "$(git rev-parse HEAD)" = "$SHA"
+          git clean -qfdx -e target/
+          echo "checked out $SHA"
+
+      - name: cargo fmt
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+
+      # ulimit: a launchd-started runner can get a 256 open-file limit; the parallel tests
+      # each start mock HTTP servers.
+      - name: cargo test
+        run: |
+          ulimit -n 8192
+          cargo test --locked
