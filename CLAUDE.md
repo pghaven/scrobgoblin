@@ -35,22 +35,22 @@ docker build -t scrobgoblin:latest .
 
 ## Architecture
 
-Single-binary axum HTTP server. Three webhook endpoints receive play events, normalize them into canonical event types, apply a duration threshold check (scrobbles only), then fan out to three scrobble targets concurrently.
+Single-binary axum HTTP server. Three webhook endpoints receive play events, normalize them into canonical event types, resolve which user the play belongs to, apply a duration threshold check (scrobbles only), then fan out to that user's scrobble targets concurrently.
 
 **Scrobble path:**
 ```
-Webhook POST → source parser → PlayEvent → threshold::qualifies → fan_out
-                                                                     ├── koito::submit
-                                                                     ├── listenbrainz::submit
-                                                                     └── lastfm::submit
+Webhook POST → source parser → PlayEvent → UserDirectory (resolve user) → threshold::qualifies → fan_out(user.targets)
+                                                                                                     ├── koito::submit
+                                                                                                     ├── listenbrainz::submit
+                                                                                                     └── lastfm::submit
 ```
 
 **Now-playing path:**
 ```
-Webhook POST → source parser → NowPlayingEvent → fan_out_now_playing
-                                                      ├── koito::submit_now_playing   (if forward_now_playing = true)
-                                                      ├── listenbrainz::submit_now_playing
-                                                      └── lastfm::update_now_playing
+Webhook POST → source parser → NowPlayingEvent → UserDirectory (resolve user) → fan_out_now_playing(user.targets)
+                                                                                      ├── koito::submit_now_playing   (if forward_now_playing = true)
+                                                                                      ├── listenbrainz::submit_now_playing
+                                                                                      └── lastfm::update_now_playing
 ```
 
 **Sources** (`src/sources/`): Each parses its native webhook format. Navidrome sends ListenBrainz format JSON; Plex sends multipart/form-data with a JSON `payload` field; Jellyfin sends JSON. Event dispatch by source:
@@ -61,15 +61,17 @@ Webhook POST → source parser → NowPlayingEvent → fan_out_now_playing
 | Plex | `media.scrobble` | `media.play`, `media.resume` |
 | Jellyfin | `PlaybackStop` (position > 0) | `PlaybackStart` |
 
-**Targets** (`src/targets/`): Each target implements the `ScrobbleTarget` trait (`name`, `submit`, `submit_now_playing` with a no-op default, `submit_with_retry` with a shared default retry policy) — see `src/targets/mod.rs`. `KoitoTarget`, `ListenBrainzTarget`, `LastFmTarget` each own their config + a cloned `reqwest::Client`, constructed via `from_config`. `build_targets(&Config, Client) -> Vec<Arc<dyn ScrobbleTarget>>` constructs only the targets whose `config.toml` section is present — each of `[koito]`, `[listenbrainz]`, `[lastfm]` is independently optional. Each still exposes `submit_to(base_url, credentials, client, event)` free functions for testability with mockito. Koito and ListenBrainz share `build_lb_payload()` from `listenbrainz.rs`. Last.fm uses MD5 signature via `BTreeMap` (alphabetical param ordering guaranteed).
+**Targets** (`src/targets/`): Each target implements the `ScrobbleTarget` trait (`name`, `submit`, `submit_now_playing` with a no-op default, `submit_with_retry` with a shared default retry policy) — see `src/targets/mod.rs`. `KoitoTarget`, `ListenBrainzTarget`, `LastFmTarget` each own their config + a cloned `reqwest::Client`, constructed via `from_config`. `build_targets(koito, listenbrainz, lastfm, Client) -> Vec<Arc<dyn ScrobbleTarget>>` is called once per user and constructs only the targets whose section is present — each of koito, listenbrainz, lastfm is independently optional. Each still exposes `submit_to(base_url, credentials, client, event)` free functions for testability with mockito. Koito and ListenBrainz share `build_lb_payload()` from `listenbrainz.rs`. Last.fm uses MD5 signature via `BTreeMap` (alphabetical param ordering guaranteed).
 
 **Threshold** (`src/threshold.rs`): Tracks under 30 seconds are discarded. If duration is absent, the event always qualifies (webhooks fire at completion, not mid-play).
 
-**Fan-out** (`src/targets/mod.rs`): `fan_out`/`fan_out_now_playing` are thin wrappers around a shared `dispatch()` helper that spawns one task per target in `AppState.targets`. `fan_out` joins all tasks (retry via each target's `submit_with_retry` default, 1s → 4s backoff). `fan_out_now_playing` does not join (fire-and-forget, no retry) — `[NOW-FAIL]` on error. Adding a new target requires only a new struct + `ScrobbleTarget` impl + one line in `build_targets()` — no changes to `dispatch`, `fan_out`, or `fan_out_now_playing`. Koito now-playing defaults to off (`forward_now_playing = false`); ListenBrainz and Last.fm default to on.
+**Fan-out** (`src/targets/mod.rs`): `fan_out`/`fan_out_now_playing` are thin wrappers around a shared `dispatch()` helper that spawns one task per target in the resolved user's `targets`. `fan_out` joins all tasks (retry via each target's `submit_with_retry` default, 1s → 4s backoff). `fan_out_now_playing` does not join (fire-and-forget, no retry) — `[NOW-FAIL]` on error. Adding a new target requires only a new struct + `ScrobbleTarget` impl + one line in `build_targets()` — no changes to `dispatch`, `fan_out`, or `fan_out_now_playing`. Koito now-playing defaults to off (`forward_now_playing = false`); ListenBrainz and Last.fm default to on.
 
-**Router** (`src/router.rs`): `AppState` holds `Arc<Config>` and a shared `reqwest::Client`. Fan-out is detached via `tokio::spawn` so the webhook handler returns 200 immediately. All three source handlers use an explicit `match` on the event type string, mirroring the same pattern: play/resume/start → now-playing, scrobble/stop → scrobble, anything else → 200 silently. `token_matches(expected: Option<&str>, provided: &str) -> bool` handles per-source auth; `None` and `Some("")` both treat as open.
+**Users** (`src/users.rs`): `UserDirectory::from_config` is built once at startup and held in `AppState.users`. It owns each `User { name, targets }` and lookup maps: `by_navidrome_token` (exact), `by_plex_user` (`Account.title`, case-insensitive), `by_jellyfin_user` (webhook `User` field, case-insensitive). It also does all startup validation (see Key Patterns); `main.rs` prints `[ERROR] invalid config.toml: <reason>` and exits 1 on failure, and logs `User <name>: <targets>` per user. `src/lastfm_auth.rs` is the `scrobgoblin lastfm-auth` subcommand (`auth.getToken` → user approves in a browser → `auth.getSession`), which prints a `[users.lastfm]` snippet; `main.rs` parses its args by hand, no CLI crate.
 
-**Startup logging** (`src/main.rs`): after `build_targets`, logs `Active scrobble targets: <names>` or a `[WARN]` if the list is empty — useful for confirming `config.toml` section names (`[koito]`/`[listenbrainz]`/`[lastfm]`) loaded correctly.
+**Router** (`src/router.rs`): `AppState` holds `Arc<Config>` and `Arc<UserDirectory>`; handlers resolve the user before fan-out. Fan-out is detached via `tokio::spawn` so the webhook handler returns 200 immediately. All three source handlers use an explicit `match` on the event type string, mirroring the same pattern: play/resume/start → now-playing, scrobble/stop → scrobble, anything else → 200 silently. `token_matches(expected: Option<&str>, provided: &str) -> bool` handles per-source auth; `None` and `Some("")` both treat as open.
+
+**Startup logging** (`src/main.rs`): after the `UserDirectory` is built, logs `User <name>: <target names>` per user, or a `[WARN]` if no user has any target — useful for confirming `config.toml` sections loaded correctly.
 
 ## Key Patterns
 
@@ -82,7 +84,9 @@ Webhook POST → source parser → NowPlayingEvent → fan_out_now_playing
 - Jellyfin webhook auth: `X-Scroblin-Token` header. Fixed header name — not configurable.
 - LB `playing_now` payload: `additional_info` must be nested inside `track_metadata`, not at the listen level
 - `NowPlayingEvent` vs `PlayEvent`: same fields minus `played_at`; `build_now_playing_payload` (listenbrainz.rs) is reused by Koito since they share the LB wire format
-- Navidrome/ListenBrainz auth: separate from Plex/Jellyfin's `token_matches()` — uses `authorized()` in router.rs, checking `Authorization: Token <server.webhook_token>` header against `ServerConfig.webhook_token`. Applies to `/1/submit-listens`, `/submit-listens`, and `/validate-token`.
+- Navidrome/ListenBrainz auth: separate from Plex/Jellyfin's `token_matches()` — uses `authorized()` in router.rs, checking `Authorization: Token <server.webhook_token>` header against `ServerConfig.webhook_token` in legacy mode (per-user `navidrome_token` in multi-user mode, via `UserDirectory::by_navidrome_token`). Applies to `/1/submit-listens`, `/submit-listens`, and `/validate-token`.
+- **Per-user resolution / legacy mode:** with `[[users]]` entries, each source's identity picks the user and the play fans out only to that user's targets. An unresolved play is never sent to a default user: Navidrome gets `401`; Plex/Jellyfin get `200` and log `[SKIP] plex|jellyfin: unknown user "<x>"` (or "no Account title" / "no User field"). With no `[[users]]`, one implicit user (`LEGACY_USER_NAME = "scrobgoblin"`) matches every play and uses the top-level `[koito]`/`[listenbrainz]`/`[lastfm]` plus `server.webhook_token` (legacy `[lastfm]` requires `session_key`). Multi-user startup fails if: top-level `[koito]`/`[listenbrainz]`, `[lastfm].session_key`, or `server.webhook_token` is set; a `[users.lastfm]` has no top-level `[lastfm]` app credentials; names, `navidrome_token`s, `plex_user`s or `jellyfin_user`s collide (last two case-insensitive); a `navidrome_token` is empty; or a user sets `plex_user`/`jellyfin_user` while `[plex]`/`[jellyfin]` `webhook_token` is unset or blank (those plays are attributed by the user name in the body, so the server-wide token is what prevents forged plays). `validate-token` returns the user's `name` as `user_name`.
+- Last.fm config is split: top-level `[lastfm]` holds the app's `api_key` + `shared_secret`; each user's `[users.lastfm]` holds their `session_key`. `LastFmAppConfig::with_session` combines them into a `LastFmConfig`.
 
 ## Navidrome Gotchas
 
@@ -113,6 +117,7 @@ Current template (decoded):
     "Artist": "{{Artist}}",
     "Album": "{{Album}}",
     "Name": "{{Name}}",
+    "User": "{{NotificationUsername}}",
     "RunTimeTicks": {{RunTimeTicks}},
     "PlaybackPositionTicks": {{PlaybackPositionTicks}}
 }

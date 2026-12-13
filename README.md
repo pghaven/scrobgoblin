@@ -26,6 +26,7 @@ Jellyfin              ─┘                  └─▶ Last.fm
 - **ListenBrainz-compatible endpoint** — any service that scrobbles to ListenBrainz (Navidrome, and others that speak the same API) can switch to Scrobgoblin by changing its base URL, no plugin needed
 - **Native Plex and Jellyfin webhooks** — accepted directly, no LB translation required on their end
 - **Modular scrobble targets** — Koito, ListenBrainz, and Last.fm today; each target is an independent, optional implementation of a shared trait, so adding a new one doesn't touch the fan-out or routing logic
+- **Multiple users** — each person scrobbles to their own Koito / ListenBrainz / Last.fm accounts; plays are attributed from data the source already sends (see [Multiple users](#multiple-users))
 - **Concurrent fan-out** — every configured target is scrobbled to independently, in parallel
 - **Now-playing support** — forwards "currently playing" updates to targets that support it
 - **Retry with backoff** — failed scrobbles retry automatically before being dropped
@@ -61,6 +62,7 @@ Each of `[koito]`, `[listenbrainz]`, and `[lastfm]` in `config.toml` is independ
        "Artist": "{{Artist}}",
        "Album": "{{Album}}",
        "Name": "{{Name}}",
+       "User": "{{NotificationUsername}}",
        "RunTimeTicks": {{RunTimeTicks}},
        "PlaybackPositionTicks": {{PlaybackPositionTicks}}
    }
@@ -79,11 +81,14 @@ cargo run
 
 ## Configuration
 
+`config.toml.example` has a full multi-user example and a commented single-user block. With no `[[users]]` entries Scrobgoblin runs in single-user mode, shown here:
+
 ```toml
 [server]
 port = 4567
 # Optional. If set, Navidrome (and any other LB-compatible client) must send
-# Authorization: Token <webhook_token>. Omit to allow all requests.
+# Authorization: Token <webhook_token>. This is the token you enter in
+# Navidrome -> Personal -> ListenBrainz. Omit to allow all requests.
 webhook_token = "your-webhook-token"
 
 [plex]
@@ -97,7 +102,7 @@ webhook_token = "your-webhook-token"
 # [koito], [listenbrainz], and [lastfm] are all optional — omit any section
 # entirely to disable scrobbling to that target.
 [koito]
-base_url = "http://koito.yourdomain.com"
+base_url = "https://koito.example.com"
 api_key  = "your-koito-api-key"
 # forward_now_playing = false  # default false — enable only after confirming Koito deduplicates
 
@@ -111,6 +116,79 @@ shared_secret = "your-lastfm-shared-secret"
 session_key   = "your-lastfm-session-key"
 # forward_now_playing = true   # default true
 ```
+
+## Multiple users
+
+To give each person their own scrobble accounts, add one `[[users]]` entry per person. Each play is sent only to the targets of the user it is attributed to. A play that can't be attributed is dropped, never sent to a default user.
+
+```toml
+[plex]
+webhook_token = "plex-secret"
+[jellyfin]
+webhook_token = "jellyfin-secret"
+
+[lastfm]                       # application credentials, shared by all users
+api_key       = "your-lastfm-api-key"
+shared_secret = "your-lastfm-shared-secret"
+
+[[users]]
+name            = "alice"
+navidrome_token = "random-string-1"
+plex_user       = "alice"
+jellyfin_user   = "alice"
+
+  [users.listenbrainz]
+  user_token = "alice-listenbrainz-token"
+  [users.koito]
+  base_url = "https://koito.example.com"
+  api_key  = "alice-koito-api-key"
+  [users.lastfm]
+  session_key = "alice-lastfm-session-key"
+```
+
+`name` is required. `navidrome_token`, `plex_user`, and `jellyfin_user` are each optional, and so is each per-user target section. `forward_now_playing` works per user target with the same defaults as above. At startup Scrobgoblin logs each user and their targets (`User alice: Koito, ListenBrainz, Last.fm`).
+
+**How each source identifies the user**
+
+- **Navidrome:** generate a random `navidrome_token` per person (`openssl rand -hex 16`) and have them enter it in Navidrome → Personal → ListenBrainz, with Scrobgoblin's base URL as the ListenBrainz URL. It is not their real ListenBrainz token. An unknown token gets `401`.
+- **Plex:** matched on the webhook's `Account.title`, case-insensitive, against `plex_user`. (`Account.id` is not used: it is `1` for the server owner.)
+- **Jellyfin:** add `"User": "{{NotificationUsername}}",` to the webhook template (see [Setup](#setup)); it is matched case-insensitively against `jellyfin_user`.
+
+Unknown Plex and Jellyfin users get `200` (so the server doesn't retry) and the play is dropped, with a log line:
+
+```
+[SKIP] plex: unknown user "guest"
+[SKIP] plex: event has no Account title
+[SKIP] jellyfin: unknown user "guest"
+[SKIP] jellyfin: webhook has no User field — add "User": "{{NotificationUsername}}" to the webhook template
+```
+
+**Last.fm session keys.** The `[lastfm]` `api_key` and `shared_secret` identify your installation; each person also needs their own `session_key`. With `api_key` and `shared_secret` in `config.toml`, run the built-in helper from the directory that holds it:
+
+```bash
+scrobgoblin lastfm-auth
+# in Docker:
+docker exec -it scrobgoblin sh -c 'cd /conf && /app/scrobgoblin lastfm-auth'
+```
+
+It prints an authorization URL. Open it as the user in question (any device), approve, then press Enter. It prints the Last.fm username and a ready-to-paste `[users.lastfm]` snippet.
+
+**Startup checks.** In multi-user mode Scrobgoblin refuses to start (with a message naming the problem) if:
+
+- a top-level `[koito]` or `[listenbrainz]` section exists, or `[lastfm]` contains `session_key` (whose would it be?);
+- `server.webhook_token` is set (Navidrome auth now comes from each `navidrome_token`);
+- a user has `[users.lastfm]` but the top-level `[lastfm]` lacks `api_key` or `shared_secret`;
+- two users share a `name`, `navidrome_token`, `plex_user`, or `jellyfin_user`, or a `navidrome_token` is empty;
+- a user sets `plex_user` but `[plex].webhook_token` is unset or blank, or sets `jellyfin_user` but `[jellyfin].webhook_token` is unset or blank. Plex and Jellyfin plays are attributed by the user name inside the webhook body, so the server-wide webhook token is what stops anyone who can reach the port from forging plays as a family member.
+
+A user with no targets is allowed but logged as a warning.
+
+**Migrating from single-user.** Your Navidrome profile does not need to change:
+
+1. Add a `[[users]]` entry for yourself, using your existing `server.webhook_token` value as your `navidrome_token`.
+2. Move your `[koito]`, `[listenbrainz]`, and Last.fm `session_key` into that entry's `[users.koito]`, `[users.listenbrainz]`, `[users.lastfm]`. Leave only `api_key` and `shared_secret` in `[lastfm]`.
+3. Delete `server.webhook_token`.
+4. Add `plex_user` / `jellyfin_user` and the Jellyfin `User` template line if you use those sources. Each needs its `[plex]` / `[jellyfin]` `webhook_token` set (non-blank), which is optional in single-user mode. Then restart.
 
 ## Scrobble threshold
 
@@ -138,11 +216,11 @@ Each source has its own optional token-based auth, disabled by default:
 
 | Source | Mechanism | Config |
 | --- | --- | --- |
-| Navidrome (LB-compatible) | `Authorization: Token <token>` header | `server.webhook_token` |
+| Navidrome (LB-compatible) | `Authorization: Token <token>` header | `server.webhook_token` (single-user) or each user's `navidrome_token` (multi-user, always required) |
 | Plex | Token embedded in the webhook URL path | `plex.webhook_token` |
 | Jellyfin | `X-Scroblin-Token` header | `jellyfin.webhook_token` |
 
-Leaving a `webhook_token` unset (or blank) allows all requests for that source — reasonable for deployments where the port is only reachable over a trusted internal network (e.g. a Docker Compose bridge network not exposed to the internet). If you expose Scrobgoblin externally, set a token for every source you use. Worst case without auth is spam scrobbles — no upstream credentials are ever exposed through the webhook interface.
+Leaving a `webhook_token` unset (or blank) allows all requests for that source — reasonable for deployments where the port is only reachable over a trusted internal network (e.g. a Docker Compose bridge network not exposed to the internet). In multi-user mode the Navidrome token is always required, and `plex.webhook_token` / `jellyfin.webhook_token` must be set for any user who uses that source. If you expose Scrobgoblin externally, set a token for every source you use. Worst case without auth is spam scrobbles — no upstream credentials are ever exposed through the webhook interface.
 
 ## Building
 
@@ -157,7 +235,7 @@ docker build -t scrobgoblin:latest .
 cargo test
 ```
 
-75 tests covering source parsers (Navidrome/Plex/Jellyfin), all three scrobble targets, threshold filtering, retry/backoff, and fan-out dispatch. CI runs the full suite plus `cargo clippy` and `cargo fmt --check` on every push.
+124 tests covering source parsers (Navidrome/Plex/Jellyfin), all three scrobble targets, threshold filtering, retry/backoff, fan-out dispatch, per-user routing, config validation, and `lastfm-auth`. CI runs the full suite plus `cargo clippy` and `cargo fmt --check` on every push.
 
 ## License
 
