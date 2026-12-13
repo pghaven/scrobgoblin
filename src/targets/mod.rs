@@ -5,6 +5,7 @@ pub mod listenbrainz;
 use crate::{
     config::{KoitoConfig, LastFmConfig, ListenBrainzConfig},
     event::{NowPlayingEvent, PlayEvent},
+    users::User,
 };
 use async_trait::async_trait;
 use std::sync::Arc;
@@ -25,20 +26,21 @@ pub trait ScrobbleTarget: Send + Sync {
 
     /// Default retry policy: 3 attempts, 1s -> 4s backoff. Individual targets
     /// may override if a specific API needs different retry behavior.
-    async fn submit_with_retry(&self, event: &PlayEvent) {
+    async fn submit_with_retry(&self, user: &str, event: &PlayEvent) {
         for attempt in 1..=3u32 {
             match self.submit(event).await {
                 Ok(()) => {
                     println!(
-                        "[OK] {} → {} | {} - {}",
+                        "[OK] {} → {} | {} | {} - {}",
                         event.source,
                         self.name(),
+                        user,
                         event.artist,
                         event.track
                     );
                     return;
                 }
-                Err(e) => retry_log(self.name(), event, attempt, &e).await,
+                Err(e) => retry_log(self.name(), user, event, attempt, &e).await,
             }
         }
     }
@@ -69,19 +71,17 @@ pub fn build_targets(
     targets
 }
 
-async fn dispatch<E, F, Fut>(targets: Vec<Arc<dyn ScrobbleTarget>>, event: E, join: bool, call: F)
+async fn dispatch<E, F, Fut>(user: Arc<User>, event: E, join: bool, call: F)
 where
     E: Send + Sync + 'static,
-    F: Fn(Arc<dyn ScrobbleTarget>, Arc<E>) -> Fut + Send + 'static,
+    F: Fn(Arc<dyn ScrobbleTarget>, Arc<User>, Arc<E>) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = ()> + Send + 'static,
 {
     let event = Arc::new(event);
-    let handles: Vec<_> = targets
-        .into_iter()
-        .map(|t| {
-            let event = event.clone();
-            tokio::spawn(call(t, event))
-        })
+    let handles: Vec<_> = user
+        .targets
+        .iter()
+        .map(|t| tokio::spawn(call(t.clone(), user.clone(), event.clone())))
         .collect();
     if join {
         for h in handles {
@@ -90,35 +90,41 @@ where
     }
 }
 
-pub async fn fan_out(targets: Vec<Arc<dyn ScrobbleTarget>>, event: PlayEvent) {
-    dispatch(targets, event, true, |t, event| async move {
-        t.submit_with_retry(&event).await;
+pub async fn fan_out(user: Arc<User>, event: PlayEvent) {
+    dispatch(user, event, true, |t, user, event| async move {
+        t.submit_with_retry(&user.name, &event).await;
     })
     .await;
 }
 
-pub async fn fan_out_now_playing(targets: Vec<Arc<dyn ScrobbleTarget>>, event: NowPlayingEvent) {
-    dispatch(targets, event, false, |t, event| async move {
+pub async fn fan_out_now_playing(user: Arc<User>, event: NowPlayingEvent) {
+    dispatch(user, event, false, |t, user, event| async move {
         if let Err(e) = t.submit_now_playing(&event).await {
-            eprintln!("[NOW-FAIL] {} → {} | {}", event.source, t.name(), e);
+            eprintln!(
+                "[NOW-FAIL] {} → {} | {} | {}",
+                event.source,
+                t.name(),
+                user.name,
+                e
+            );
         }
     })
     .await;
 }
 
-async fn retry_log(target: &str, event: &PlayEvent, attempt: u32, e: &anyhow::Error) {
+async fn retry_log(target: &str, user: &str, event: &PlayEvent, attempt: u32, e: &anyhow::Error) {
     let delays = [1u64, 4];
     if attempt < 3 {
         let delay = delays[(attempt - 1) as usize];
         eprintln!(
-            "[FAIL] {} → {} | {} - {} | attempt {}/3 | {} | retrying in {}s",
-            event.source, target, event.artist, event.track, attempt, e, delay
+            "[FAIL] {} → {} | {} | {} - {} | attempt {}/3 | {} | retrying in {}s",
+            event.source, target, user, event.artist, event.track, attempt, e, delay
         );
         sleep(Duration::from_secs(delay)).await;
     } else {
         eprintln!(
-            "[FAIL] {} → {} | {} - {} | attempt 3/3 | {}",
-            event.source, target, event.artist, event.track, e
+            "[FAIL] {} → {} | {} | {} - {} | attempt 3/3 | {}",
+            event.source, target, user, event.artist, event.track, e
         );
     }
 }
@@ -128,6 +134,7 @@ mod tests {
     use super::*;
     use crate::config::{Config, JellyfinConfig, LastFmAppConfig, PlexConfig, ServerConfig};
     use crate::event::{NowPlayingEvent, Source};
+    use crate::users::User;
     use async_trait::async_trait;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -171,6 +178,13 @@ mod tests {
         // submit_now_playing not overridden — uses the trait's default no-op
     }
 
+    fn test_user(targets: Vec<Arc<dyn ScrobbleTarget>>) -> Arc<User> {
+        Arc::new(User {
+            name: "t".into(),
+            targets,
+        })
+    }
+
     fn test_play_event() -> PlayEvent {
         PlayEvent {
             artist: "Test Artist".to_string(),
@@ -205,7 +219,7 @@ mod tests {
             fail_submit: false,
         };
         let event = test_play_event();
-        target.submit_with_retry(&event).await;
+        target.submit_with_retry("t", &event).await;
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
@@ -256,7 +270,7 @@ mod tests {
             duration_secs: None,
             source: Source::Navidrome,
         };
-        fan_out_now_playing(targets, event).await;
+        fan_out_now_playing(test_user(targets), event).await;
     }
 
     #[tokio::test]
@@ -308,7 +322,7 @@ mod tests {
         };
         // Should complete without panicking even though the spawned LB request will fail
         // (localhost:1 is unreachable — the spawn is fire-and-forget so this still returns)
-        fan_out_now_playing(targets, event).await;
+        fan_out_now_playing(test_user(targets), event).await;
     }
 
     #[tokio::test]
@@ -327,7 +341,7 @@ mod tests {
                 fail_submit: false,
             }),
         ];
-        fan_out(targets, test_play_event()).await;
+        fan_out(test_user(targets), test_play_event()).await;
         assert_eq!(calls_a.load(Ordering::SeqCst), 1);
         assert_eq!(calls_b.load(Ordering::SeqCst), 1);
     }

@@ -17,27 +17,26 @@ async fn main() -> anyhow::Result<()> {
 
     let port = cfg.server.port;
     let client = reqwest::Client::new();
-    // Temporary single-user wiring; replaced when the user directory lands.
-    let legacy_lastfm = cfg.lastfm.as_ref().and_then(|a| {
-        a.session_key
-            .as_deref()
-            .map(|sk| a.with_session(sk, a.forward_now_playing))
-    });
-    let targets = targets::build_targets(
-        cfg.koito.as_ref(),
-        cfg.listenbrainz.as_ref(),
-        legacy_lastfm.as_ref(),
-        client.clone(),
-    );
-    if targets.is_empty() {
-        eprintln!("[WARN] No scrobble targets configured — check config.toml section names ([koito]/[listenbrainz]/[lastfm])");
+    let users = match users::UserDirectory::from_config(&cfg, client) {
+        Ok(users) => users,
+        Err(e) => {
+            eprintln!("[ERROR] invalid config.toml: {}", e);
+            std::process::exit(1);
+        }
+    };
+    if users.users().iter().all(|u| u.targets.is_empty()) {
+        eprintln!("[WARN] No scrobble targets configured");
     } else {
-        let names: Vec<&str> = targets.iter().map(|t| t.name()).collect();
-        println!("Active scrobble targets: {}", names.join(", "));
+        for user in users.users() {
+            let names: Vec<&str> = user.targets.iter().map(|t| t.name()).collect();
+            println!("User {}: {}", user.name, names.join(", "));
+        }
     }
-    let cfg = Arc::new(cfg);
 
-    let state = router::AppState { cfg, targets };
+    let state = router::AppState {
+        cfg: Arc::new(cfg),
+        users: Arc::new(users),
+    };
     let app = router::build_router(state);
 
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", port)).await?;

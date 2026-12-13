@@ -8,8 +8,6 @@ pub struct PlexPayload {
     pub event: String,
     #[serde(rename = "Metadata")]
     pub metadata: Option<PlexMetadata>,
-    // Read by the router task to pick the user.
-    #[allow(dead_code)]
     #[serde(rename = "Account")]
     pub account: Option<PlexAccount>,
 }
@@ -21,8 +19,6 @@ pub struct PlexAccount {
 
 impl PlexPayload {
     /// The Plex account title, or `None` when absent or blank.
-    // Used by the router task.
-    #[allow(dead_code)]
     pub fn account_title(&self) -> Option<&str> {
         self.account
             .as_ref()

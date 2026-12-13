@@ -17,8 +17,6 @@ pub struct JellyfinPayload {
     pub run_time_ticks: Option<u64>,
     #[serde(rename = "PlaybackPositionTicks")]
     pub played_position_ticks: Option<u64>,
-    // Read by the router task to pick the user.
-    #[allow(dead_code)]
     #[serde(rename = "User")]
     pub user: Option<String>,
 }

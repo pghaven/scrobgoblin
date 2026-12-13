@@ -1,9 +1,6 @@
 //! Maps each source's identity (Navidrome token, Plex account, Jellyfin user)
 //! to a `User` with their own scrobble targets, and validates the config.
 
-// Not read until the router is wired to the directory (next task).
-#![allow(dead_code)]
-
 use crate::{
     config::{Config, UserConfig},
     targets::{build_targets, ScrobbleTarget},
@@ -183,6 +180,8 @@ impl UserDirectory {
         &self.users
     }
 
+    // Only the tests ask; the router never needs to know the mode.
+    #[cfg(test)]
     pub fn is_legacy(&self) -> bool {
         self.legacy
     }
