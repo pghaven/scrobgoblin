@@ -65,9 +65,9 @@ navidrome_token = "random-string-2"   # every identifier is optional; use the on
 # port = 4567
 # # The token entered in Navidrome -> Personal -> ListenBrainz. All requests to
 # # /1/submit-listens and /1/validate-token must carry
-# # Authorization: Token <webhook_token>. Omit the key entirely to allow all
-# # requests (safe only if the port is not reachable from the internet).
-# # Do not leave it blank: webhook_token = "" rejects every real token.
+# # Authorization: Token <webhook_token>. Omit the key to allow all requests
+# # (safe only if the port is not reachable from the internet); a blank value
+# # is a startup error.
 # webhook_token = "your-webhook-token"
 #
 # # [plex] and [jellyfin] webhook_token work as above (optional here).

@@ -88,8 +88,8 @@ cargo run
 port = 4567
 # Optional. If set, Navidrome (and any other LB-compatible client) must send
 # Authorization: Token <webhook_token>. This is the token you enter in
-# Navidrome -> Personal -> ListenBrainz. Omit the key to allow all requests.
-# A blank value is not "open": webhook_token = "" rejects every real token.
+# Navidrome -> Personal -> ListenBrainz. Omit the key to allow all requests;
+# a blank value is a startup error.
 webhook_token = "your-webhook-token"
 
 [plex]
@@ -184,6 +184,8 @@ It prints an authorization URL. Open it as the user in question (any device), ap
 - two users share a `name`, `navidrome_token`, `plex_user`, or `jellyfin_user` (names, `plex_user` and `jellyfin_user` compared case-insensitively);
 - a user sets `plex_user` but `[plex].webhook_token` is unset or blank, or sets `jellyfin_user` but `[jellyfin].webhook_token` is unset or blank. Plex and Jellyfin plays are attributed by the user name inside the webhook body, so the server-wide webhook token is what stops anyone who can reach the port from forging plays as a family member.
 
+In single-user mode Scrobgoblin refuses to start if `server.webhook_token` is present but blank (`server.webhook_token is blank: remove the line to allow all requests, or set a token`), or if `[lastfm]` has no `session_key`.
+
 A user with no targets is allowed but logged as a warning (`User <name>: (no targets)`). Startup also warns about a user with none of `navidrome_token`, `plex_user` or `jellyfin_user` (none of their plays can match), and about a `navidrome_token` shorter than 16 characters.
 
 **Migrating from single-user.** Your Navidrome profile does not need to change:
@@ -223,7 +225,7 @@ Each source has its own optional token-based auth, disabled by default:
 | Plex | Token embedded in the webhook URL path | `plex.webhook_token` |
 | Jellyfin | `X-Scroblin-Token` header | `jellyfin.webhook_token` |
 
-Omitting a `webhook_token` allows all requests for that source — reasonable for deployments where the port is only reachable over a trusted internal network (e.g. a Docker Compose bridge network not exposed to the internet). In multi-user mode the Navidrome token is always required, and `plex.webhook_token` / `jellyfin.webhook_token` must be set for any user who uses that source. A blank value behaves differently per source: a blank `[plex]`/`[jellyfin]` token is treated as unset (open) in single-user mode and refused at startup in multi-user mode, while a blank `server.webhook_token` is not open: it rejects every request that carries a real token. If you expose Scrobgoblin externally, set a token for every source you use. Worst case without auth is spam scrobbles — no upstream credentials are ever exposed through the webhook interface.
+Omitting a `webhook_token` allows all requests for that source — reasonable for deployments where the port is only reachable over a trusted internal network (e.g. a Docker Compose bridge network not exposed to the internet). In multi-user mode the Navidrome token is always required, and `plex.webhook_token` / `jellyfin.webhook_token` must be set for any user who uses that source. A blank value behaves differently per source: a blank `[plex]`/`[jellyfin]` token is treated as unset (open) in single-user mode and refused at startup in multi-user mode, while a blank `server.webhook_token` is always a startup error (omit the key to allow all requests). If you expose Scrobgoblin externally, set a token for every source you use. Worst case without auth is spam scrobbles — no upstream credentials are ever exposed through the webhook interface.
 
 ## Building
 
@@ -238,7 +240,7 @@ docker build -t scrobgoblin:latest .
 cargo test
 ```
 
-143 tests covering source parsers (Navidrome/Plex/Jellyfin), all three scrobble targets, threshold filtering, retry/backoff, fan-out dispatch, per-user routing, config validation, and `lastfm-auth`. CI runs the full suite plus `cargo clippy` and `cargo fmt --check` on every push.
+144 tests covering source parsers (Navidrome/Plex/Jellyfin), all three scrobble targets, threshold filtering, retry/backoff, fan-out dispatch, per-user routing, config validation, and `lastfm-auth`. CI runs the full suite plus `cargo clippy` and `cargo fmt --check` on every push.
 
 ## License
 
