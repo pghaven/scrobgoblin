@@ -17,6 +17,10 @@ pub struct JellyfinPayload {
     pub run_time_ticks: Option<u64>,
     #[serde(rename = "PlaybackPositionTicks")]
     pub played_position_ticks: Option<u64>,
+    // Read by the router task to pick the user.
+    #[allow(dead_code)]
+    #[serde(rename = "User")]
+    pub user: Option<String>,
 }
 
 pub fn parse(payload: &JellyfinPayload) -> Result<PlayEvent> {
@@ -75,6 +79,20 @@ mod tests {
         }"#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn parses_user_field() {
+        let p: JellyfinPayload = serde_json::from_str(
+            r#"{"NotificationType": "PlaybackStop", "Name": "X", "User": "sam"}"#,
+        )
+        .unwrap();
+        assert_eq!(p.user.as_deref(), Some("sam"));
+    }
+
+    #[test]
+    fn user_field_optional() {
+        assert_eq!(stopped_payload().user, None);
     }
 
     #[test]
