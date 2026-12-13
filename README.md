@@ -182,7 +182,7 @@ It prints an authorization URL. Open it as the user in question (any device), ap
 - a user has `[users.lastfm]` but the top-level `[lastfm]` lacks `api_key` or `shared_secret`;
 - a user's `name` is empty, or a `navidrome_token`, `plex_user` or `jellyfin_user` is present but blank;
 - two users share a `name`, `navidrome_token`, `plex_user`, or `jellyfin_user` (names, `plex_user` and `jellyfin_user` compared case-insensitively);
-- a user sets `plex_user` but `[plex].webhook_token` is unset or blank, or sets `jellyfin_user` but `[jellyfin].webhook_token` is unset or blank. Plex and Jellyfin plays are attributed by the user name inside the webhook body, so the server-wide webhook token is what stops anyone who can reach the port from forging plays as a family member.
+- a user sets `plex_user` but `[plex].webhook_token` is unset or blank, or sets `jellyfin_user` but `[jellyfin].webhook_token` is unset or blank. Plex and Jellyfin plays are attributed by the user name inside the webhook body, so the server-wide webhook token is what stops anyone who can reach the port from forging plays as a family member. Treat the Plex and Jellyfin webhook tokens as server-only secrets: configure them in the media server and nowhere else, and never give them to individual users. Anyone holding one can send plays as any user on that server. (Per-user secrets aren't possible here, because one Plex or Jellyfin webhook carries every user's plays.)
 
 In single-user mode Scrobgoblin refuses to start if `server.webhook_token` is present but blank (`server.webhook_token is blank: remove the line to allow all requests, or set a token`), or if `[lastfm]` has no `session_key`.
 
