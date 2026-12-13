@@ -1,5 +1,6 @@
 mod config;
 mod event;
+mod lastfm_auth;
 mod router;
 mod sources;
 mod targets;
@@ -10,10 +11,22 @@ use std::sync::Arc;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let arg = std::env::args().nth(1);
+    if let Some(a) = arg.as_deref() {
+        if a != "lastfm-auth" {
+            eprintln!("Usage: scrobgoblin [lastfm-auth]");
+            std::process::exit(2);
+        }
+    }
+
     let config_str = std::fs::read_to_string("config.toml")
         .map_err(|e| anyhow::anyhow!("failed to read config.toml: {}", e))?;
     let cfg: config::Config =
         toml::from_str(&config_str).map_err(|e| anyhow::anyhow!("invalid config.toml: {}", e))?;
+
+    if arg.as_deref() == Some("lastfm-auth") {
+        return lastfm_auth::run(&cfg).await;
+    }
 
     let port = cfg.server.port;
     let client = reqwest::Client::new();
