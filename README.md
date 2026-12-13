@@ -8,6 +8,8 @@
 
 Scrobgoblin is a small, fast Rust service (built on [axum](https://github.com/tokio-rs/axum)) that sits between your self-hosted media servers and your scrobbling services. It exposes a **ListenBrainz-compatible API**, so anything that already knows how to scrobble to ListenBrainz — Navidrome included — can point at Scrobgoblin instead just by changing a URL. It also accepts native Plex and Jellyfin webhooks directly. Every play event is normalized and fanned out — concurrently — to Koito, ListenBrainz, and Last.fm.
 
+There's no database and nothing persisted to disk — a single small binary holding request state in memory only, so it runs comfortably alongside the rest of a self-hosted media stack without adding meaningful resource overhead.
+
 ## Why
 
 If you run more than one media server, you've probably hit this: each server wants its own scrobbling configuration, and each scrobble target (ListenBrainz, Last.fm, Koito) wants its own plugin or API integration per server. That's a lot of separate integrations to keep track of.
@@ -227,6 +229,32 @@ Each source has its own optional token-based auth, disabled by default:
 
 Omitting a `webhook_token` allows all requests for that source — reasonable for deployments where the port is only reachable over a trusted internal network (e.g. a Docker Compose bridge network not exposed to the internet). In multi-user mode the Navidrome token is always required, and `plex.webhook_token` / `jellyfin.webhook_token` must be set for any user who uses that source. A blank value behaves differently per source: a blank `[plex]`/`[jellyfin]` token is treated as unset (open) in single-user mode and refused at startup in multi-user mode, while a blank `server.webhook_token` is always a startup error (omit the key to allow all requests). If you expose Scrobgoblin externally, set a token for every source you use. Worst case without auth is spam scrobbles — no upstream credentials are ever exposed through the webhook interface.
 
+## Architecture
+
+Every play event flows through the same pipeline, regardless of where it came from:
+
+```
+sources/*.rs   →   event.rs   →   users.rs        →   targets/*.rs
+(parse the         (one normalized  (which user is    (submit to that
+ upstream           internal event)  this play for?)   user's targets,
+ webhook)                                              concurrently)
+```
+
+- **`sources/`** — one parser per upstream webhook format (Navidrome's ListenBrainz-shaped JSON, Plex's multipart form payload, Jellyfin's notification JSON). Each converts its own format into the same internal `PlayEvent` / `NowPlayingEvent`, and exposes the user identity the source sends (Plex `Account.title`, Jellyfin `User`).
+- **`users.rs`** — `UserDirectory`, built once at startup from `config.toml`. It validates the config, builds each user's targets, and resolves each play to a user (Navidrome by token, Plex and Jellyfin by name). An unmatched play is dropped, never sent to someone else. With no `[[users]]`, one implicit user matches everything.
+- **`targets/`** — one implementation per downstream scrobbling service, behind a shared `ScrobbleTarget` trait. A target only has to implement `name()` and `submit()`; retry-with-backoff and now-playing support come from the trait's default methods unless a target needs to override them.
+- Sources never know about targets and targets never know about sources — `event.rs` is the only thing both sides depend on.
+
+### Adding a new target
+
+A new scrobble target is additive — nothing existing has to change:
+
+1. Implement `ScrobbleTarget` for a new struct in `src/targets/` (`name()` + `submit()` is enough to start).
+2. Add its config struct to `src/config.rs`, as an optional field on `UserConfig` (`[users.<target>]`) and, for single-user configs, on `Config` (top-level `[<target>]`).
+3. Add it to `build_targets()` in `src/targets/mod.rs`, and pass its config from both call sites in `src/users.rs` (per user, and the legacy single user).
+
+Fan-out, retry, and now-playing dispatch all work automatically, because they're written against the trait, not against any specific target.
+
 ## Building
 
 ```bash
@@ -240,7 +268,7 @@ docker build -t scrobgoblin:latest .
 cargo test
 ```
 
-144 tests covering source parsers (Navidrome/Plex/Jellyfin), all three scrobble targets, threshold filtering, retry/backoff, fan-out dispatch, per-user routing, config validation, and `lastfm-auth`. CI runs the full suite plus `cargo clippy` and `cargo fmt --check` on every push.
+144 tests covering source parsers (Navidrome/Plex/Jellyfin), all three scrobble targets, threshold filtering, retry/backoff, fan-out dispatch, per-user routing, config validation, and `lastfm-auth`. HTTP calls to targets are mocked (via `mockito`), so the full suite runs offline — no live Koito, ListenBrainz, or Last.fm credentials are needed. CI runs the full suite plus `cargo clippy` and `cargo fmt --check` on every push.
 
 ## License
 
