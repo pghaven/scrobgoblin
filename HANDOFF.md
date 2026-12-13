@@ -148,7 +148,7 @@ Code is deployed. **Production testing not yet complete** — user is testing Pl
 - Config: `./config.toml` mounted read-only at `/app/config.toml`
 - Network: `proxiable` (Traefik), plus `extra_hosts: koito.geary.quest:host-gateway` for internal routing
 - No mem_limit set — footprint is ~8 MB, well within safe range
-- Navidrome env vars: `ND_LISTENBRAINZ_BASEURL=http://host.docker.internal:4567`, `ND_LISTENBRAINZ_APIKEY=<webhook_token value>`
+- Navidrome env vars: `ND_LISTENBRAINZ_BASEURL=http://host.docker.internal:4567`, `ND_LISTENBRAINZ_APIKEY=<webhook_token value>` (historical: `ND_LISTENBRAINZ_APIKEY` is no longer how the token is set. In legacy mode the token is the one entered in Navidrome → Personal → ListenBrainz; see README.)
 
 ## Session 6 — README Overhaul, License, and GitHub CI (2026-07-22)
 

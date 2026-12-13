@@ -88,7 +88,8 @@ cargo run
 port = 4567
 # Optional. If set, Navidrome (and any other LB-compatible client) must send
 # Authorization: Token <webhook_token>. This is the token you enter in
-# Navidrome -> Personal -> ListenBrainz. Omit to allow all requests.
+# Navidrome -> Personal -> ListenBrainz. Omit the key to allow all requests.
+# A blank value is not "open": webhook_token = "" rejects every real token.
 webhook_token = "your-webhook-token"
 
 [plex]
@@ -154,7 +155,7 @@ jellyfin_user   = "alice"
 - **Plex:** matched on the webhook's `Account.title`, case-insensitive, against `plex_user`. (`Account.id` is not used: it is `1` for the server owner.)
 - **Jellyfin:** add `"User": "{{NotificationUsername}}",` to the webhook template (see [Setup](#setup)); it is matched case-insensitively against `jellyfin_user`.
 
-Unknown Plex and Jellyfin users get `200` (so the server doesn't retry) and the play is dropped, with a log line:
+Unknown Plex and Jellyfin users get `200` (so the server doesn't retry) and the play is dropped, with a log line. The name comes from the webhook, so it is printed in quoted, escaped form (Rust `Debug`): a crafted name containing a newline shows as `\n` and can't fake a second log line.
 
 ```
 [SKIP] plex: unknown user "guest"
@@ -177,11 +178,13 @@ It prints an authorization URL. Open it as the user in question (any device), ap
 
 - a top-level `[koito]` or `[listenbrainz]` section exists, or `[lastfm]` contains `session_key` (whose would it be?);
 - `server.webhook_token` is set (Navidrome auth now comes from each `navidrome_token`);
+- `[lastfm]` contains `forward_now_playing` (set it in each user's `[users.lastfm]` instead);
 - a user has `[users.lastfm]` but the top-level `[lastfm]` lacks `api_key` or `shared_secret`;
-- two users share a `name`, `navidrome_token`, `plex_user`, or `jellyfin_user`, or a `navidrome_token` is empty;
+- a user's `name` is empty, or a `navidrome_token`, `plex_user` or `jellyfin_user` is present but blank;
+- two users share a `name`, `navidrome_token`, `plex_user`, or `jellyfin_user` (names, `plex_user` and `jellyfin_user` compared case-insensitively);
 - a user sets `plex_user` but `[plex].webhook_token` is unset or blank, or sets `jellyfin_user` but `[jellyfin].webhook_token` is unset or blank. Plex and Jellyfin plays are attributed by the user name inside the webhook body, so the server-wide webhook token is what stops anyone who can reach the port from forging plays as a family member.
 
-A user with no targets is allowed but logged as a warning.
+A user with no targets is allowed but logged as a warning (`User <name>: (no targets)`). Startup also warns about a user with none of `navidrome_token`, `plex_user` or `jellyfin_user` (none of their plays can match), and about a `navidrome_token` shorter than 16 characters.
 
 **Migrating from single-user.** Your Navidrome profile does not need to change:
 
@@ -220,7 +223,7 @@ Each source has its own optional token-based auth, disabled by default:
 | Plex | Token embedded in the webhook URL path | `plex.webhook_token` |
 | Jellyfin | `X-Scroblin-Token` header | `jellyfin.webhook_token` |
 
-Leaving a `webhook_token` unset (or blank) allows all requests for that source — reasonable for deployments where the port is only reachable over a trusted internal network (e.g. a Docker Compose bridge network not exposed to the internet). In multi-user mode the Navidrome token is always required, and `plex.webhook_token` / `jellyfin.webhook_token` must be set for any user who uses that source. If you expose Scrobgoblin externally, set a token for every source you use. Worst case without auth is spam scrobbles — no upstream credentials are ever exposed through the webhook interface.
+Omitting a `webhook_token` allows all requests for that source — reasonable for deployments where the port is only reachable over a trusted internal network (e.g. a Docker Compose bridge network not exposed to the internet). In multi-user mode the Navidrome token is always required, and `plex.webhook_token` / `jellyfin.webhook_token` must be set for any user who uses that source. A blank value behaves differently per source: a blank `[plex]`/`[jellyfin]` token is treated as unset (open) in single-user mode and refused at startup in multi-user mode, while a blank `server.webhook_token` is not open: it rejects every request that carries a real token. If you expose Scrobgoblin externally, set a token for every source you use. Worst case without auth is spam scrobbles — no upstream credentials are ever exposed through the webhook interface.
 
 ## Building
 
@@ -235,7 +238,7 @@ docker build -t scrobgoblin:latest .
 cargo test
 ```
 
-124 tests covering source parsers (Navidrome/Plex/Jellyfin), all three scrobble targets, threshold filtering, retry/backoff, fan-out dispatch, per-user routing, config validation, and `lastfm-auth`. CI runs the full suite plus `cargo clippy` and `cargo fmt --check` on every push.
+143 tests covering source parsers (Navidrome/Plex/Jellyfin), all three scrobble targets, threshold filtering, retry/backoff, fan-out dispatch, per-user routing, config validation, and `lastfm-auth`. CI runs the full suite plus `cargo clippy` and `cargo fmt --check` on every push.
 
 ## License
 

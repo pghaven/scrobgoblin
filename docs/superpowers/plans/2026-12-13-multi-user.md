@@ -453,6 +453,6 @@ This task gates go-live, per the spec's Rollout section. Its log lines also prod
   - Restart.
   - Expected: startup prints `User paul: Koito, ListenBrainz, Last.fm`.
 - [ ] **Step 3:** Play one track as Paul on each of Navidrome, Plex and Jellyfin. Expected: `[OK] … | paul | …` for every target, and nothing changes in Navidrome's ListenBrainz link.
-- [ ] **Step 4:** Have a family member play a track on Plex and on Jellyfin. Expected: `[SKIP] plex: unknown user "<their title>"` and the matching Jellyfin line. These logs confirm the real Plex `Account.title` and Jellyfin `User` values for a non-owner, and nothing reached Paul's accounts.
+- [ ] **Step 4:** Have a family member play a track on Plex and on Jellyfin. Expected: `[SKIP] plex: unknown user "<their title>"` and the matching Jellyfin line. These logs confirm the real Plex `Account.title` and Jellyfin `User` values for a non-owner, and nothing reached Paul's accounts. Also confirm that no Plex shared friend's username equals a configured `plex_user` that is really a managed/Home user's display name: matching uses `Account.title`, so such a collision would attribute the friend's plays to the family member.
 - [ ] **Step 5:** Add each family member's `[[users]]` entry using those exact names, plus a generated `navidrome_token` and their target credentials (Last.fm via `lastfm-auth`). Restart, then repeat Step 4. Expected: `[OK] … | <their name> | …`.
 - [ ] **Step 6:** Update `HANDOFF.md` and `ROADMAP.md` from "pending production verification" to verified, then commit and push.

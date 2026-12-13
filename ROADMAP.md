@@ -6,7 +6,7 @@
 
 **Status:** Implemented 2026-05-31.
 
-The `validate-token` and `submit-listens` handlers now check the `Authorization: Token <value>` header against `server.webhook_token` in `config.toml`. This matches the token Navidrome already sends via `ND_LISTENBRAINZ_APIKEY`. If the token is unset, all requests are allowed (safe for internal-only deployments). If set, mismatched requests receive HTTP 401.
+The `validate-token` and `submit-listens` handlers now check the `Authorization: Token <value>` header against `server.webhook_token` in `config.toml`. This matches the token Navidrome already sends via `ND_LISTENBRAINZ_APIKEY`. (Historical note: `ND_LISTENBRAINZ_APIKEY` is not how it works today. In legacy mode the token is the one entered in Navidrome → Personal → ListenBrainz; see README.) If the token is unset, all requests are allowed (safe for internal-only deployments). If set, mismatched requests receive HTTP 401.
 
 This closes the public-exposure risk from the Traefik routing at `https://scrobgoblin.geary.quest`.
 
