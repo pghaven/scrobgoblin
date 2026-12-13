@@ -4,6 +4,7 @@ mod router;
 mod sources;
 mod targets;
 mod threshold;
+mod users;
 
 use std::sync::Arc;
 

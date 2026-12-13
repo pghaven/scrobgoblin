@@ -14,7 +14,6 @@ pub struct Config {
     #[serde(default)]
     pub lastfm: Option<LastFmAppConfig>,
     #[serde(default)]
-    #[allow(dead_code)] // read by the UserDirectory in a later task
     pub users: Vec<UserConfig>,
 }
 
@@ -77,8 +76,6 @@ impl LastFmAppConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-// Not read until the UserDirectory lands (later task).
-#[allow(dead_code)]
 #[serde(deny_unknown_fields)]
 pub struct UserConfig {
     pub name: String,
@@ -91,8 +88,6 @@ pub struct UserConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-// Not read until the UserDirectory lands (later task).
-#[allow(dead_code)]
 #[serde(deny_unknown_fields)]
 pub struct UserLastFmConfig {
     pub session_key: String,
