@@ -18,11 +18,15 @@ concurrency:
 # workflow there stays for the GitHub mirror (README badge); its `ubuntu-latest` label has no
 # runner here, which left every Forgejo run waiting forever.
 #
-# Trust model: single owner; PR jobs run on the same host runner. Revisit (separate runner or
-# user for PRs) if anyone else ever gets write access.
+# Trust model: this repo is public, and devmac is a host runner on the developer's Mac. A fork
+# PR's code (build.rs, tests) would run there with that user's access, so PR jobs run only for
+# branches in this repo (pushed by someone with write access). Fork PRs get no CI here; check them
+# out and review before testing locally. Revisit (an isolated runner or a separate unprivileged
+# user for PRs) before accepting outside contributions routinely.
 
 jobs:
   check:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: devmac
     timeout-minutes: 20
     steps:
