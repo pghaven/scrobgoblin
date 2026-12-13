@@ -562,11 +562,17 @@ forward_now_playing = false
 
     const KOITO_PATH: &str = "/apis/listenbrainz/1/submit-listens";
 
+    const JELLYFIN_TOKEN: &str = "jf-secret";
+
     fn multi_user_toml(koito_url: &str) -> String {
         format!(
             r#"
 [server]
 port = 1
+[plex]
+webhook_token = "open"
+[jellyfin]
+webhook_token = "{JELLYFIN_TOKEN}"
 [[users]]
 name = "paul"
 navidrome_token = "tok-paul"
@@ -674,6 +680,7 @@ jellyfin_user = "sam"
             .method("POST")
             .uri("/webhooks/jellyfin")
             .header("content-type", "application/json")
+            .header("x-scroblin-token", JELLYFIN_TOKEN)
             .body(Body::from(json))
             .unwrap()
     }

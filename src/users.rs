@@ -6,7 +6,10 @@ use crate::{
     targets::{build_targets, ScrobbleTarget},
 };
 use anyhow::{bail, Result};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 pub const LEGACY_USER_NAME: &str = "scrobgoblin";
 
@@ -25,13 +28,37 @@ pub struct UserDirectory {
     by_jellyfin: HashMap<String, Arc<User>>,
 }
 
-fn norm(s: &str) -> String {
-    s.trim().to_lowercase()
+/// The lookup key for a Plex/Jellyfin user name (and for comparing user
+/// names): trimmed and lowercased, or `None` when blank. Used by validation,
+/// insertion and lookup alike, so the three can't drift apart.
+fn name_key(s: &str) -> Option<String> {
+    let t = s.trim();
+    (!t.is_empty()).then(|| t.to_lowercase())
 }
 
-/// Trimmed, non-empty input, or `None`.
-fn clean(s: Option<&str>) -> Option<&str> {
-    s.map(str::trim).filter(|s| !s.is_empty())
+/// The lookup key for a Navidrome token: trimmed (case-sensitive), or `None`
+/// when blank.
+fn token_key(s: &str) -> Option<&str> {
+    let t = s.trim();
+    (!t.is_empty()).then_some(t)
+}
+
+/// Insert `key -> user`, refusing to overwrite another user's entry.
+fn insert_unique(
+    map: &mut HashMap<String, Arc<User>>,
+    key: String,
+    user: &Arc<User>,
+    field: &str,
+) -> Result<()> {
+    if let Some(other) = map.get(&key) {
+        bail!(
+            "users \"{}\" and \"{}\" share the same {field}",
+            other.name,
+            user.name
+        );
+    }
+    map.insert(key, user.clone());
+    Ok(())
 }
 
 impl UserDirectory {
@@ -65,7 +92,13 @@ impl UserDirectory {
         });
         Ok(UserDirectory {
             users: vec![user],
-            legacy_token: cfg.server.webhook_token.clone(),
+            // Trimmed like the provided token. A value that is blank after
+            // trimming is kept as "" and still rejects every real token.
+            legacy_token: cfg
+                .server
+                .webhook_token
+                .as_deref()
+                .map(|t| t.trim().to_string()),
             legacy: true,
             by_token: HashMap::new(),
             by_plex: HashMap::new(),
@@ -85,38 +118,55 @@ impl UserDirectory {
             if app.session_key.is_some() {
                 bail!("[[users]] is set, so [lastfm] must not contain session_key: put it in a user's [users.lastfm]");
             }
+            if app.forward_now_playing.is_some() {
+                bail!("[[users]] is set, so [lastfm] must not contain forward_now_playing: set it in each user's [users.lastfm]");
+            }
         }
         if cfg.server.webhook_token.is_some() {
             bail!("[[users]] is set, so server.webhook_token is not used: move its value to your own user's navidrome_token");
         }
 
-        let mut names: HashMap<String, ()> = HashMap::new();
+        let plex_token_set = has_value(cfg.plex.webhook_token.as_deref());
+        let jellyfin_token_set = has_value(cfg.jellyfin.webhook_token.as_deref());
+
+        let mut names: HashSet<String> = HashSet::new();
         let mut tokens: HashMap<String, String> = HashMap::new();
         let mut plex: HashMap<String, String> = HashMap::new();
         let mut jellyfin: HashMap<String, String> = HashMap::new();
         for u in &cfg.users {
-            let name = u.name.trim();
-            if name.is_empty() {
+            let Some(name_k) = name_key(&u.name) else {
                 bail!("a user has an empty name");
-            }
-            if names.insert(name.to_string(), ()).is_some() {
+            };
+            let name = u.name.trim();
+            if !names.insert(name_k) {
                 bail!("duplicate user name \"{name}\"");
             }
             if u.lastfm.is_some() && cfg.lastfm.is_none() {
                 bail!("user \"{name}\" has [users.lastfm] but the top-level [lastfm] section (api_key and shared_secret) is missing");
             }
             if let Some(t) = &u.navidrome_token {
-                let t = t.trim();
-                if t.is_empty() {
+                let Some(k) = token_key(t) else {
                     bail!("user \"{name}\" has an empty navidrome_token");
+                };
+                claim(&mut tokens, k.to_string(), name, "navidrome_token")?;
+            }
+            if let Some(p) = &u.plex_user {
+                let Some(k) = name_key(p) else {
+                    bail!("user \"{name}\" has an empty plex_user");
+                };
+                if !plex_token_set {
+                    bail!("user \"{name}\" sets plex_user, so [plex] webhook_token must be set: Plex plays are attributed by the account name in the webhook, and without a token anyone who can reach this server could send plays as any user");
                 }
-                claim(&mut tokens, t.to_string(), name, "navidrome_token")?;
+                claim(&mut plex, k, name, "plex_user")?;
             }
-            if let Some(p) = clean(u.plex_user.as_deref()) {
-                claim(&mut plex, p.to_lowercase(), name, "plex_user")?;
-            }
-            if let Some(j) = clean(u.jellyfin_user.as_deref()) {
-                claim(&mut jellyfin, j.to_lowercase(), name, "jellyfin_user")?;
+            if let Some(j) = &u.jellyfin_user {
+                let Some(k) = name_key(j) else {
+                    bail!("user \"{name}\" has an empty jellyfin_user");
+                };
+                if !jellyfin_token_set {
+                    bail!("user \"{name}\" sets jellyfin_user, so [jellyfin] webhook_token must be set: Jellyfin plays are attributed by the User field in the webhook, and without a token anyone who can reach this server could send plays as any user");
+                }
+                claim(&mut jellyfin, k, name, "jellyfin_user")?;
             }
         }
         Ok(())
@@ -137,14 +187,21 @@ impl UserDirectory {
             if user.targets.is_empty() {
                 eprintln!("[WARN] user \"{}\" has no scrobble targets", user.name);
             }
-            if let Some(t) = &uc.navidrome_token {
-                dir.by_token.insert(t.trim().to_string(), user.clone());
+            if uc.navidrome_token.is_none() && uc.plex_user.is_none() && uc.jellyfin_user.is_none()
+            {
+                eprintln!("[WARN] user \"{}\" has no navidrome_token, plex_user or jellyfin_user, so none of their plays can be matched", user.name);
             }
-            if let Some(p) = clean(uc.plex_user.as_deref()) {
-                dir.by_plex.insert(p.to_lowercase(), user.clone());
+            if let Some(k) = uc.navidrome_token.as_deref().and_then(token_key) {
+                if k.chars().count() < 16 {
+                    eprintln!("[WARN] user \"{}\" has a short navidrome_token; use at least 16 random characters (e.g. openssl rand -hex 16)", user.name);
+                }
+                insert_unique(&mut dir.by_token, k.to_string(), &user, "navidrome_token")?;
             }
-            if let Some(j) = clean(uc.jellyfin_user.as_deref()) {
-                dir.by_jellyfin.insert(j.to_lowercase(), user.clone());
+            if let Some(k) = uc.plex_user.as_deref().and_then(name_key) {
+                insert_unique(&mut dir.by_plex, k, &user, "plex_user")?;
+            }
+            if let Some(k) = uc.jellyfin_user.as_deref().and_then(name_key) {
+                insert_unique(&mut dir.by_jellyfin, k, &user, "jellyfin_user")?;
             }
             dir.users.push(user);
         }
@@ -159,21 +216,21 @@ impl UserDirectory {
                 Some(_) => None,
             };
         }
-        self.by_token.get(clean(provided)?).cloned()
+        self.by_token.get(token_key(provided?)?).cloned()
     }
 
     pub fn by_plex_user(&self, account_title: Option<&str>) -> Option<Arc<User>> {
         if self.legacy {
             return Some(self.users[0].clone());
         }
-        self.by_plex.get(&norm(clean(account_title)?)).cloned()
+        self.by_plex.get(&name_key(account_title?)?).cloned()
     }
 
     pub fn by_jellyfin_user(&self, user: Option<&str>) -> Option<Arc<User>> {
         if self.legacy {
             return Some(self.users[0].clone());
         }
-        self.by_jellyfin.get(&norm(clean(user)?)).cloned()
+        self.by_jellyfin.get(&name_key(user?)?).cloned()
     }
 
     pub fn users(&self) -> &[Arc<User>] {
@@ -185,6 +242,11 @@ impl UserDirectory {
     pub fn is_legacy(&self) -> bool {
         self.legacy
     }
+}
+
+/// True when `v` is set and not blank after trimming.
+fn has_value(v: Option<&str>) -> bool {
+    v.is_some_and(|v| !v.trim().is_empty())
 }
 
 /// Record that `user` owns `key`; error if another user already does.
@@ -237,6 +299,10 @@ mod tests {
     const TWO_USERS: &str = r#"
 [server]
 port = 1
+[plex]
+webhook_token = "plex-secret"
+[jellyfin]
+webhook_token = "jf-secret"
 [lastfm]
 api_key = "k"
 shared_secret = "s"
@@ -402,13 +468,13 @@ jellyfin_user = "sam"
 
     #[test]
     fn rejects_duplicate_plex_user_case_insensitively() {
-        let e = err("[server]\nport = 1\n[[users]]\nname = \"a\"\nnavidrome_token = \"1\"\nplex_user = \"Pg\"\n[[users]]\nname = \"b\"\nnavidrome_token = \"2\"\nplex_user = \"pg \"\n");
+        let e = err("[server]\nport = 1\n[plex]\nwebhook_token = \"p\"\n[[users]]\nname = \"a\"\nnavidrome_token = \"1\"\nplex_user = \"Pg\"\n[[users]]\nname = \"b\"\nnavidrome_token = \"2\"\nplex_user = \"pg \"\n");
         assert!(e.contains("share the same plex_user"), "{e}");
     }
 
     #[test]
     fn rejects_duplicate_jellyfin_user_case_insensitively() {
-        let e = err("[server]\nport = 1\n[[users]]\nname = \"a\"\nnavidrome_token = \"1\"\njellyfin_user = \"Pg\"\n[[users]]\nname = \"b\"\nnavidrome_token = \"2\"\njellyfin_user = \"pG\"\n");
+        let e = err("[server]\nport = 1\n[jellyfin]\nwebhook_token = \"j\"\n[[users]]\nname = \"a\"\nnavidrome_token = \"1\"\njellyfin_user = \"Pg\"\n[[users]]\nname = \"b\"\nnavidrome_token = \"2\"\njellyfin_user = \"pG\"\n");
         assert!(e.contains("share the same jellyfin_user"), "{e}");
     }
 
@@ -425,5 +491,117 @@ jellyfin_user = "sam"
         )
         .unwrap_err();
         assert!(e.to_string().contains("api_key"), "{e}");
+    }
+
+    // ---- F1: Plex/Jellyfin webhook tokens are required in multi-user mode ----
+
+    /// One user with `field = "x"`, plus an optional `[section] webhook_token`.
+    fn with_source_token(section: &str, field: &str, token: Option<&str>) -> String {
+        let tok = token
+            .map(|t| format!("[{section}]\nwebhook_token = \"{t}\"\n"))
+            .unwrap_or_default();
+        format!("[server]\nport = 1\n{tok}[[users]]\nname = \"a\"\n{field} = \"x\"\n")
+    }
+
+    #[test]
+    fn plex_user_requires_plex_webhook_token() {
+        for token in [None, Some(""), Some("  ")] {
+            let e = err(&with_source_token("plex", "plex_user", token));
+            assert!(
+                e.contains("sets plex_user, so [plex] webhook_token must be set"),
+                "{token:?}: {e}"
+            );
+        }
+        assert!(dir(&with_source_token("plex", "plex_user", Some("s"))).is_ok());
+    }
+
+    #[test]
+    fn jellyfin_user_requires_jellyfin_webhook_token() {
+        for token in [None, Some(""), Some("  ")] {
+            let e = err(&with_source_token("jellyfin", "jellyfin_user", token));
+            assert!(
+                e.contains("sets jellyfin_user, so [jellyfin] webhook_token must be set"),
+                "{token:?}: {e}"
+            );
+        }
+        assert!(dir(&with_source_token("jellyfin", "jellyfin_user", Some("s"))).is_ok());
+    }
+
+    #[test]
+    fn source_tokens_stay_optional_in_legacy_mode() {
+        let d = dir("[server]\nport = 1\n[plex]\nwebhook_token = \"\"\n").unwrap();
+        assert!(d.is_legacy());
+    }
+
+    // ---- F2: one key function per identifier ----
+
+    #[test]
+    fn key_functions_normalize_consistently() {
+        assert_eq!(name_key(" PaulG ").as_deref(), Some("paulg"));
+        assert_eq!(name_key("   "), None);
+        assert_eq!(token_key(" Tok-A "), Some("Tok-A"));
+        assert_eq!(token_key(""), None);
+    }
+
+    #[test]
+    fn insert_unique_rejects_a_second_owner() {
+        let a = Arc::new(User {
+            name: "a".into(),
+            targets: Vec::new(),
+        });
+        let b = Arc::new(User {
+            name: "b".into(),
+            targets: Vec::new(),
+        });
+        let mut map = HashMap::new();
+        insert_unique(&mut map, "k".into(), &a, "plex_user").unwrap();
+        let e = insert_unique(&mut map, "k".into(), &b, "plex_user")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("plex_user"), "{e}");
+        assert_eq!(map["k"].name, "a");
+    }
+
+    // ---- F4: validation gaps ----
+
+    #[test]
+    fn rejects_blank_plex_user() {
+        let e = err("[server]\nport = 1\n[plex]\nwebhook_token = \"p\"\n[[users]]\nname = \"a\"\nplex_user = \"  \"\n");
+        assert!(e.contains("user \"a\" has an empty plex_user"), "{e}");
+    }
+
+    #[test]
+    fn rejects_blank_jellyfin_user() {
+        let e = err("[server]\nport = 1\n[jellyfin]\nwebhook_token = \"j\"\n[[users]]\nname = \"a\"\njellyfin_user = \"\"\n");
+        assert!(e.contains("user \"a\" has an empty jellyfin_user"), "{e}");
+    }
+
+    #[test]
+    fn rejects_duplicate_name_case_insensitively() {
+        let e = err("[server]\nport = 1\n[[users]]\nname = \"Paul\"\nnavidrome_token = \"a\"\n[[users]]\nname = \" paul \"\nnavidrome_token = \"b\"\n");
+        assert!(e.contains("duplicate user name"), "{e}");
+    }
+
+    #[test]
+    fn rejects_top_level_lastfm_forward_now_playing_with_users() {
+        let e = err(&format!("[server]\nport = 1\n{APP}forward_now_playing = false\n[[users]]\nname = \"a\"\nnavidrome_token = \"t\"\n"));
+        assert!(
+            e.contains("[[users]] is set, so [lastfm] must not contain forward_now_playing: set it in each user's [users.lastfm]"),
+            "{e}"
+        );
+    }
+
+    // ---- F7: legacy token is trimmed like the provided one ----
+
+    #[test]
+    fn legacy_webhook_token_is_trimmed() {
+        let d = dir("[server]\nport = 1\nwebhook_token = \" x \"\n").unwrap();
+        assert!(d.by_navidrome_token(Some("x")).is_some());
+    }
+
+    #[test]
+    fn legacy_blank_webhook_token_rejects_real_tokens() {
+        let d = dir("[server]\nport = 1\nwebhook_token = \"  \"\n").unwrap();
+        assert!(d.by_navidrome_token(Some("x")).is_none());
     }
 }
