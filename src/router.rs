@@ -294,14 +294,21 @@ mod tests {
                 user_token: "t".into(),
                 forward_now_playing: None,
             }),
-            lastfm: Some(crate::config::LastFmConfig {
+            lastfm: Some(crate::config::LastFmAppConfig {
                 api_key: "a".into(),
                 shared_secret: "s".into(),
-                session_key: "k".into(),
+                session_key: Some("k".into()),
                 forward_now_playing: None,
             }),
+            users: vec![],
         };
-        let targets = targets::build_targets(&cfg, reqwest::Client::new());
+        let lfm = cfg.lastfm.as_ref().map(|a| a.with_session("k", None));
+        let targets = targets::build_targets(
+            cfg.koito.as_ref(),
+            cfg.listenbrainz.as_ref(),
+            lfm.as_ref(),
+            reqwest::Client::new(),
+        );
         build_router(AppState {
             cfg: Arc::new(cfg),
             targets,
@@ -383,14 +390,21 @@ mod tests {
                 user_token: "t".into(),
                 forward_now_playing: None,
             }),
-            lastfm: Some(crate::config::LastFmConfig {
+            lastfm: Some(crate::config::LastFmAppConfig {
                 api_key: "a".into(),
                 shared_secret: "s".into(),
-                session_key: "k".into(),
+                session_key: Some("k".into()),
                 forward_now_playing: None,
             }),
+            users: vec![],
         };
-        let targets = targets::build_targets(&cfg, reqwest::Client::new());
+        let lfm = cfg.lastfm.as_ref().map(|a| a.with_session("k", None));
+        let targets = targets::build_targets(
+            cfg.koito.as_ref(),
+            cfg.listenbrainz.as_ref(),
+            lfm.as_ref(),
+            reqwest::Client::new(),
+        );
         build_router(AppState {
             cfg: Arc::new(cfg),
             targets,
@@ -504,14 +518,24 @@ mod tests {
                 user_token: "t".into(),
                 forward_now_playing: Some(false),
             }),
-            lastfm: Some(crate::config::LastFmConfig {
+            lastfm: Some(crate::config::LastFmAppConfig {
                 api_key: "a".into(),
                 shared_secret: "s".into(),
-                session_key: "k".into(),
+                session_key: Some("k".into()),
                 forward_now_playing: Some(false),
             }),
+            users: vec![],
         };
-        let targets = targets::build_targets(&cfg, reqwest::Client::new());
+        let lfm = cfg
+            .lastfm
+            .as_ref()
+            .map(|a| a.with_session("k", Some(false)));
+        let targets = targets::build_targets(
+            cfg.koito.as_ref(),
+            cfg.listenbrainz.as_ref(),
+            lfm.as_ref(),
+            reqwest::Client::new(),
+        );
         build_router(AppState {
             cfg: Arc::new(cfg),
             targets,

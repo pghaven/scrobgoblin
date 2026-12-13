@@ -3,7 +3,7 @@ pub mod lastfm;
 pub mod listenbrainz;
 
 use crate::{
-    config::Config,
+    config::{KoitoConfig, LastFmConfig, ListenBrainzConfig},
     event::{NowPlayingEvent, PlayEvent},
 };
 use async_trait::async_trait;
@@ -42,18 +42,23 @@ pub trait ScrobbleTarget: Send + Sync {
     }
 }
 
-pub fn build_targets(cfg: &Config, client: reqwest::Client) -> Vec<Arc<dyn ScrobbleTarget>> {
+pub fn build_targets(
+    koito: Option<&KoitoConfig>,
+    listenbrainz: Option<&ListenBrainzConfig>,
+    lastfm: Option<&LastFmConfig>,
+    client: reqwest::Client,
+) -> Vec<Arc<dyn ScrobbleTarget>> {
     let mut targets: Vec<Arc<dyn ScrobbleTarget>> = Vec::new();
-    if let Some(k) = &cfg.koito {
+    if let Some(k) = koito {
         targets.push(Arc::new(koito::KoitoTarget::from_config(k, client.clone())));
     }
-    if let Some(lb) = &cfg.listenbrainz {
+    if let Some(lb) = listenbrainz {
         targets.push(Arc::new(listenbrainz::ListenBrainzTarget::from_config(
             lb,
             client.clone(),
         )));
     }
-    if let Some(lfm) = &cfg.lastfm {
+    if let Some(lfm) = lastfm {
         targets.push(Arc::new(lastfm::LastFmTarget::from_config(
             lfm,
             client.clone(),
@@ -119,9 +124,7 @@ async fn retry_log(target: &str, event: &PlayEvent, attempt: u32, e: &anyhow::Er
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{
-        JellyfinConfig, KoitoConfig, LastFmConfig, ListenBrainzConfig, PlexConfig, ServerConfig,
-    };
+    use crate::config::{Config, JellyfinConfig, LastFmAppConfig, PlexConfig, ServerConfig};
     use crate::event::{NowPlayingEvent, Source};
     use async_trait::async_trait;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -226,14 +229,24 @@ mod tests {
                 user_token: "l".to_string(),
                 forward_now_playing: Some(false),
             }),
-            lastfm: Some(LastFmConfig {
+            lastfm: Some(LastFmAppConfig {
                 api_key: "a".to_string(),
                 shared_secret: "s".to_string(),
-                session_key: "k".to_string(),
+                session_key: Some("k".to_string()),
                 forward_now_playing: Some(false),
             }),
+            users: vec![],
         });
-        let targets = build_targets(&cfg, reqwest::Client::new());
+        let lfm = cfg
+            .lastfm
+            .as_ref()
+            .map(|a| a.with_session("k", Some(false)));
+        let targets = build_targets(
+            cfg.koito.as_ref(),
+            cfg.listenbrainz.as_ref(),
+            lfm.as_ref(),
+            reqwest::Client::new(),
+        );
         let event = NowPlayingEvent {
             artist: "Test".to_string(),
             album: None,
@@ -266,14 +279,24 @@ mod tests {
                 user_token: "l".to_string(),
                 forward_now_playing: Some(true), // enabled
             }),
-            lastfm: Some(LastFmConfig {
+            lastfm: Some(LastFmAppConfig {
                 api_key: "a".to_string(),
                 shared_secret: "s".to_string(),
-                session_key: "k".to_string(),
+                session_key: Some("k".to_string()),
                 forward_now_playing: Some(false),
             }),
+            users: vec![],
         });
-        let targets = build_targets(&cfg, reqwest::Client::new());
+        let lfm = cfg
+            .lastfm
+            .as_ref()
+            .map(|a| a.with_session("k", Some(false)));
+        let targets = build_targets(
+            cfg.koito.as_ref(),
+            cfg.listenbrainz.as_ref(),
+            lfm.as_ref(),
+            reqwest::Client::new(),
+        );
         let event = NowPlayingEvent {
             artist: "Test".to_string(),
             album: None,
@@ -330,8 +353,14 @@ mod tests {
                 forward_now_playing: None,
             }),
             lastfm: None,
+            users: vec![],
         };
-        let targets = build_targets(&cfg, reqwest::Client::new());
+        let targets = build_targets(
+            cfg.koito.as_ref(),
+            cfg.listenbrainz.as_ref(),
+            None,
+            reqwest::Client::new(),
+        );
         assert_eq!(targets.len(), 2);
         let names: Vec<&str> = targets.iter().map(|t| t.name()).collect();
         assert!(names.contains(&"Koito"));
@@ -355,8 +384,14 @@ mod tests {
             koito: None,
             listenbrainz: None,
             lastfm: None,
+            users: vec![],
         };
-        let targets = build_targets(&cfg, reqwest::Client::new());
+        let targets = build_targets(
+            cfg.koito.as_ref(),
+            cfg.listenbrainz.as_ref(),
+            None,
+            reqwest::Client::new(),
+        );
         assert!(targets.is_empty());
     }
 }

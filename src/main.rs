@@ -16,7 +16,18 @@ async fn main() -> anyhow::Result<()> {
 
     let port = cfg.server.port;
     let client = reqwest::Client::new();
-    let targets = targets::build_targets(&cfg, client.clone());
+    // Temporary single-user wiring; replaced when the user directory lands.
+    let legacy_lastfm = cfg.lastfm.as_ref().and_then(|a| {
+        a.session_key
+            .as_deref()
+            .map(|sk| a.with_session(sk, a.forward_now_playing))
+    });
+    let targets = targets::build_targets(
+        cfg.koito.as_ref(),
+        cfg.listenbrainz.as_ref(),
+        legacy_lastfm.as_ref(),
+        client.clone(),
+    );
     if targets.is_empty() {
         eprintln!("[WARN] No scrobble targets configured — check config.toml section names ([koito]/[listenbrainz]/[lastfm])");
     } else {
