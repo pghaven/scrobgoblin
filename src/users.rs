@@ -71,6 +71,15 @@ impl UserDirectory {
     }
 
     fn legacy(cfg: &Config, client: reqwest::Client) -> Result<UserDirectory> {
+        // Trimmed like the provided token. A blank value would otherwise
+        // match a request with no token at all, so it is refused.
+        let legacy_token = match cfg.server.webhook_token.as_deref() {
+            Some(t) if t.trim().is_empty() => bail!(
+                "server.webhook_token is blank: remove the line to allow all requests, or set a token"
+            ),
+            Some(t) => Some(t.trim().to_string()),
+            None => None,
+        };
         let lastfm = match &cfg.lastfm {
             Some(app) => match app.session_key.as_deref() {
                 Some(sk) => Some(app.with_session(sk, app.forward_now_playing)),
@@ -92,13 +101,7 @@ impl UserDirectory {
         });
         Ok(UserDirectory {
             users: vec![user],
-            // Trimmed like the provided token. A value that is blank after
-            // trimming is kept as "" and still rejects every real token.
-            legacy_token: cfg
-                .server
-                .webhook_token
-                .as_deref()
-                .map(|t| t.trim().to_string()),
+            legacy_token,
             legacy: true,
             by_token: HashMap::new(),
             by_plex: HashMap::new(),
@@ -210,10 +213,14 @@ impl UserDirectory {
 
     pub fn by_navidrome_token(&self, provided: Option<&str>) -> Option<Arc<User>> {
         if self.legacy {
+            // With a token set, a match needs a non-blank provided token
+            // equal to it; a missing or blank one never matches.
             return match &self.legacy_token {
                 None => Some(self.users[0].clone()),
-                Some(t) if provided.unwrap_or("") == t => Some(self.users[0].clone()),
-                Some(_) => None,
+                Some(t) => match provided.and_then(token_key) {
+                    Some(p) if !t.is_empty() && p == t => Some(self.users[0].clone()),
+                    _ => None,
+                },
             };
         }
         self.by_token.get(token_key(provided?)?).cloned()
@@ -600,8 +607,47 @@ jellyfin_user = "sam"
     }
 
     #[test]
-    fn legacy_blank_webhook_token_rejects_real_tokens() {
-        let d = dir("[server]\nport = 1\nwebhook_token = \"  \"\n").unwrap();
-        assert!(d.by_navidrome_token(Some("x")).is_none());
+    fn legacy_blank_webhook_token_is_a_startup_error() {
+        for v in ["", "  "] {
+            let e = err(&format!("[server]\nport = 1\nwebhook_token = \"{v}\"\n"));
+            assert!(
+                e.contains("server.webhook_token is blank: remove the line to allow all requests, or set a token"),
+                "{v:?}: {e}"
+            );
+        }
+    }
+
+    // ---- F11: the legacy token check never fails open ----
+
+    /// A legacy directory built directly, bypassing validation, so the
+    /// lookup's own guard is tested even for a token validation would refuse.
+    fn legacy_with_token(token: &str) -> UserDirectory {
+        UserDirectory {
+            users: vec![Arc::new(User {
+                name: LEGACY_USER_NAME.into(),
+                targets: Vec::new(),
+            })],
+            legacy_token: Some(token.into()),
+            legacy: true,
+            by_token: HashMap::new(),
+            by_plex: HashMap::new(),
+            by_jellyfin: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn legacy_token_set_rejects_missing_or_blank_provided() {
+        for token in ["x", ""] {
+            let d = legacy_with_token(token);
+            for provided in [None, Some(""), Some("  ")] {
+                assert!(
+                    d.by_navidrome_token(provided).is_none(),
+                    "token {token:?}, provided {provided:?}"
+                );
+            }
+        }
+        assert!(legacy_with_token("x")
+            .by_navidrome_token(Some("x"))
+            .is_some());
     }
 }
