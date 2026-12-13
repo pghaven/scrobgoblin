@@ -142,6 +142,30 @@ Code is deployed. **Production testing not yet complete** — user is testing Pl
 
 ---
 
+## Session 6 — ScrobbleTarget Trait Refactor: Deploy + Production Test (2026-07-21)
+
+Pulled and deployed a major architecture rewrite from Forgejo (`24197fa..0beeab2`, 9 commits), then ran the accompanying production test plan (`docs/testing/2026-07-21-scrobble-target-trait-production-test-plan.md`) against the live system. Full results in `docs/testing/2026-07-21-scrobble-target-trait-test-results.md`.
+
+### What changed
+
+Each of `[koito]`, `[listenbrainz]`, `[lastfm]` is now independently optional in `config.toml` (previously all three were mandatory). Each target is a struct implementing a new `ScrobbleTarget` trait (`name`, `submit`, `submit_now_playing` with a no-op default, `submit_with_retry` with shared retry logic), constructed via `build_targets()` in `src/targets/mod.rs`. `fan_out`/`fan_out_now_playing` collapsed into one generic `dispatch()` helper that loops over `Vec<Arc<dyn ScrobbleTarget>>` — adding a new target no longer requires touching fan-out logic. Startup now logs the active target set (`Active scrobble targets: ...`, or `[WARN] No scrobble targets configured` if none), specifically so a config mistake isn't silent. See repo `CLAUDE.md` for the full architectural description.
+
+### Deploy
+
+`cargo check` and `cargo test` (75/75 passing) both clean before deploying. `docker compose build && docker compose up -d` — container recreated on the new image. Config format is backward compatible (`config.toml.example` only gained a comment about optional sections); the live `conf/config.toml` needed no changes.
+
+### Test results summary
+
+All phases passed — see full report for exact log lines and API verification:
+- **Optional-target behavior confirmed real, not just theoretical:** removing `[lastfm]` produced zero log lines mentioning Last.fm (true silence, not a suppressed error) while Koito/ListenBrainz kept working; removing all three sections produced the `[WARN]` line and the container stayed healthy (no crash/restart-loop) with webhooks still accepted and silently dropped.
+- **Regression check across all three sources** (Navidrome, Plex, Jellyfin) × both event paths (scrobble, now-playing) × threshold/dedup edge cases (below-30s discard, Jellyfin position-0 duplicate filter) — all still behave exactly as before the refactor.
+- Scrobbles were independently verified via each target's own API (ListenBrainz `user/.../listens`, live `playing-now` endpoint), not just Scrobgoblin's self-reported logs.
+- **One doc-only finding:** the test plan describes a `[NOW]` success log line for now-playing forwarding that doesn't exist in the code — now-playing success is silent by design (only `[NOW-FAIL]` on error). Not a regression; the test plan doc should be corrected.
+
+Test tracks (labeled "... regression check") are left in Koito/ListenBrainz/Last.fm listen history per user decision — not scrubbed.
+
+---
+
 ## Deployment Notes
 
 - Container: `scrobgoblin`, port 4567, `restart: unless-stopped`
@@ -150,7 +174,7 @@ Code is deployed. **Production testing not yet complete** — user is testing Pl
 - No mem_limit set — footprint is ~8 MB, well within safe range
 - Navidrome env vars: `ND_LISTENBRAINZ_BASEURL=http://host.docker.internal:4567`, `ND_LISTENBRAINZ_APIKEY=<webhook_token value>` (historical: `ND_LISTENBRAINZ_APIKEY` is no longer how the token is set. In legacy mode the token is the one entered in Navidrome → Personal → ListenBrainz; see README.)
 
-## Session 6 — README Overhaul, License, and GitHub CI (2026-07-22)
+## Session 7 — README Overhaul, License, and GitHub CI (2026-07-22)
 
 Scope was documentation/presentation and repo tooling, not application code (aside from a formatting-only pass) — aimed at making the project's GitHub mirror (`github.com/pghaven/scrobgoblin`) more presentable to outside viewers, e.g. recruiters.
 
@@ -185,7 +209,7 @@ Added a `![Rust Edition](...)` badge to README (commit `1ca635f`, pushed). Chose
 
 ---
 
-## Session 7 — Multi-User Support (2026-12-13)
+## Session 8 — Multi-User Support (2026-12-13)
 
 Each family member now scrobbles to their own Koito / ListenBrainz / Last.fm accounts. Design: `docs/superpowers/specs/2026-12-13-multi-user-design.md`; plan: `docs/superpowers/plans/`. Built on branch `multi-user-support`. **Status: pending production verification** (Task 7: capture real Plex/Jellyfin webhooks per user type, then deploy).
 
@@ -212,10 +236,11 @@ Reuse the current `server.webhook_token` as Paul's `navidrome_token` (his Navidr
 
 ## Next Steps
 
-1. **Verify multi-user support in production** (Session 7): real Plex/Jellyfin payloads, then deploy
-2. **Complete Plex/Jellyfin auth testing** — configure tokens in production `config.toml`, set webhook URLs/headers in each client, verify scrobbles flow through and 401s appear on mismatched tokens (see Session 5 for exact config steps)
-3. **Koito now-playing** — test Koito deduplication behaviour, then enable `forward_now_playing = true` in `config.toml` under `[koito]` if confirmed safe
-4. **Test Plex scrobbles** (#4) and **Test Jellyfin scrobbles** (#5) — neither source has been tested in production yet
-5. **Structured logging** (`tracing` crate) — nice-to-have for log aggregation
-6. **Test-count badge** — deferred; needs CI plumbing to parse `cargo test` output and push to a badge service (or a coverage tool)
-7. **Optional: code coverage badge** (`cargo-tarpaulin`/Codecov) — explicitly deferred, not yet started
+1. **Verify multi-user support in production** (Session 8): real Plex/Jellyfin payloads, then deploy
+2. **Koito now-playing** — test Koito deduplication behaviour, then enable `forward_now_playing = true` in `config.toml` under `[koito]` if confirmed safe
+3. **Structured logging** (`tracing` crate) — nice-to-have for log aggregation
+4. **Test-count badge** — deferred; needs CI plumbing to parse `cargo test` output and push to a badge service (or a coverage tool)
+5. **Optional: code coverage badge** (`cargo-tarpaulin`/Codecov) — explicitly deferred, not yet started
+6. **Correct the test plan doc** — `docs/testing/2026-07-21-scrobble-target-trait-production-test-plan.md` describes a `[NOW]` success log line for now-playing forwarding that was never implemented (success is silent by design); update its "expect" blocks to match actual behavior
+
+~~Complete Plex/Jellyfin auth testing~~ and ~~Test Plex/Jellyfin scrobbles~~ (#4, #5) — confirmed via curl-based regression testing in Session 6 (401 on wrong token, `[OK]` across all targets for both sources' scrobble and now-playing paths). Multi-user attribution on real payloads is still pending (Session 8).

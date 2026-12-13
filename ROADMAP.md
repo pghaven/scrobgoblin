@@ -22,13 +22,21 @@ Scrobbling from both the Navidrome web UI and mobile Subsonic clients is confirm
 
 ## ✅ Done — Plex and Jellyfin webhook authentication
 
-**Status:** Implemented 2026-06-02. Pending production testing.
+**Status:** Implemented 2026-06-02. Confirmed in production 2026-07-21 (see `docs/testing/2026-07-21-scrobble-target-trait-test-results.md`).
 
 Plex and Jellyfin webhook handlers now support optional per-source token authentication:
 - **Plex:** URL-embedded token — webhook URL becomes `http://scrobgoblin:4567/webhooks/plex/{token}`. Legacy `/webhooks/plex` returns 404 with a helpful migration log.
 - **Jellyfin:** Fixed header `X-Scroblin-Token` — configure in Jellyfin's webhook plugin as a custom header.
 
 Both default to open (all requests allowed) when the section is absent from `config.toml`. If set, mismatched requests receive HTTP 401. Token scrubbed from 404 logs to avoid credential exposure.
+
+---
+
+## ✅ Done — ScrobbleTarget trait + independently optional targets
+
+**Status:** Implemented and production-tested 2026-07-21.
+
+Each of `[koito]`, `[listenbrainz]`, `[lastfm]` in `config.toml` is now independently optional — previously all three were mandatory. Each target implements a shared `ScrobbleTarget` trait; `build_targets()` constructs only the targets whose config section is present. Startup logs the active target set (or a `[WARN]` if none configured) so a config mistake isn't silent. Fan-out logic (`dispatch()` in `src/targets/mod.rs`) is now generic over `Vec<Arc<dyn ScrobbleTarget>>` — adding a new target requires no changes to fan-out/retry code. See `docs/superpowers/specs/2026-07-21-scrobble-target-trait-design.md` and `docs/testing/2026-07-21-scrobble-target-trait-test-results.md`.
 
 ---
 
