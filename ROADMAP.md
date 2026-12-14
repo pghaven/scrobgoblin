@@ -55,11 +55,19 @@ If a flag is omitted from config, defaults apply. Failures are logged with `[NOW
 
 ## ✅ Done — Multi-user support
 
-**Status:** Implemented 2026-12-13. Pending production verification.
+**Status:** Live 2026-12-13. Verified in production for Navidrome and Jellyfin; Plex untested.
 
 Each person can scrobble to their own Koito / ListenBrainz / Last.fm accounts. Users are `[[users]]` entries in `config.toml`; a play is attributed from data the source already sends (Navidrome per-user token, Plex `Account.title`, Jellyfin `User` template field) and fanned out only to that user's targets. Unidentified plays are dropped, never sent to a default user. `scrobgoblin lastfm-auth` obtains per-user Last.fm session keys. Configs with no `[[users]]` keep working unchanged (legacy single-user mode). Startup validation fails fast on ambiguous config, including a Plex/Jellyfin user without the matching server `webhook_token`.
 
-Remaining before it is live: capture real Plex and Jellyfin webhooks per user type to confirm the identity fields, then deploy and migrate (see `HANDOFF.md` Session 7).
+Remaining: add the other family members, and confirm Plex attribution on a real play (see `HANDOFF.md` Session 8).
+
+---
+
+## Jellyfin skip threshold (#14)
+
+**Status:** Not started.
+
+Jellyfin has no scrobble event, so every `PlaybackStop` past position 0 is scrobbled, even a skip a few seconds in. Apply the usual rule: scrobble only after 50% of the track or 240 s, using `PlaybackPositionTicks` and `RunTimeTicks`, which the template already sends.
 
 ---
 
