@@ -2,7 +2,7 @@
 
 ## Current Status (2026-05-31)
 
-> Update 2026-12-13: multi-user support is built (Session 7), pending production verification.
+> Update 2026-12-13: multi-user support (Session 8) is deployed and verified in production for Navidrome and Jellyfin. The live config is multi-user, with only the owner configured so far. Plex is untested.
 
 Scrobgoblin is deployed and working at `http://scrobgoblin:4567` (internal) / `https://scrobgoblin.geary.quest` (external via Traefik). Navidrome is configured to use it as its ListenBrainz endpoint. All three targets (Koito, ListenBrainz, Last.fm) are receiving scrobbles and now-playing notifications successfully. Memory footprint is ~8 MB, CPU is ~0% at idle.
 
@@ -169,7 +169,7 @@ Test tracks (labeled "... regression check") are left in Koito/ListenBrainz/Last
 ## Deployment Notes
 
 - Container: `scrobgoblin`, port 4567, `restart: unless-stopped`
-- Config: `./config.toml` mounted read-only at `/app/config.toml`
+- Config: the `conf/` directory is mounted read-only at `/conf`, and the binary runs from there (see CLAUDE.md). The live config is multi-user (`[[users]]`).
 - Network: `proxiable` (Traefik), plus `extra_hosts: koito.geary.quest:host-gateway` for internal routing
 - No mem_limit set — footprint is ~8 MB, well within safe range
 - Navidrome env vars: `ND_LISTENBRAINZ_BASEURL=http://host.docker.internal:4567`, `ND_LISTENBRAINZ_APIKEY=<webhook_token value>` (historical: `ND_LISTENBRAINZ_APIKEY` is no longer how the token is set. In legacy mode the token is the one entered in Navidrome → Personal → ListenBrainz; see README.)
@@ -211,7 +211,7 @@ Added a `![Rust Edition](...)` badge to README (commit `1ca635f`, pushed). Chose
 
 ## Session 8 — Multi-User Support (2026-12-13)
 
-Each family member now scrobbles to their own Koito / ListenBrainz / Last.fm accounts. Design: `docs/superpowers/specs/2026-12-13-multi-user-design.md`; plan: `docs/superpowers/plans/`. Built on branch `multi-user-support`. **Status: pending production verification** (Task 7: capture real Plex/Jellyfin webhooks per user type, then deploy).
+Each family member now scrobbles to their own Koito / ListenBrainz / Last.fm accounts. Design: `docs/superpowers/specs/2026-12-13-multi-user-design.md`; plan: `docs/superpowers/plans/`. Merged as PR #11. **Status: live on minimac since 2026-12-13; Navidrome and Jellyfin verified, Plex untested.**
 
 ### What was built
 
@@ -227,20 +227,33 @@ Each family member now scrobbles to their own Koito / ListenBrainz / Last.fm acc
 
 Reuse the current `server.webhook_token` as Paul's `navidrome_token` (his Navidrome profile needs no change), then delete `server.webhook_token`, move `[koito]` / `[listenbrainz]` / Last.fm `session_key` under his `[[users]]` entry, and set non-blank `[plex]` / `[jellyfin]` tokens before adding `plex_user` / `jellyfin_user`. Each other user gets a generated `navidrome_token` (`openssl rand -hex 16`) to enter in Navidrome.
 
-### Still to do (pending production verification)
+### Production rollout (2026-12-13)
 
-1. Capture one real webhook per source and user type (Plex owner, Plex shared/managed user, Jellyfin `PlaybackStart`/`PlaybackStop`) and confirm `Account.title` and `User` hold what the design assumes. This gates go-live; misattribution is the main anti-goal.
-2. Deploy, then confirm each user's plays land only in their own accounts.
+- **CI:** Forgejo CI was stuck: the only workflow targeted `ubuntu-latest`, which no runner offers. PR #12 added `.forgejo/workflows/ci.yml` on the `devmac` host runner (fmt, clippy, test), with PR jobs limited to the owner's same-repo branches.
+- **Deploy:** the image was built on the dev Mac and shipped with `docker save | gzip | ssh minimac 'gunzip | docker load'`, then `docker compose up -d --no-build` (minimac never compiles Rust). The previous image is tagged `scrobgoblin:pre-multiuser` for rollback.
+- **Legacy check first:** the new image ran the old single-user config unchanged; Navidrome and Jellyfin plays scrobbled to all three targets.
+- **Switch to multi-user:** `conf/config.toml` now has one `[[users]]` entry for the owner. The old `server.webhook_token` became the owner's `navidrome_token`, so Navidrome needed no change. The Jellyfin webhook template gained `"User": "{{NotificationUsername}}"` (edited in `Jellyfin.Plugin.Webhook.xml`). Backups: `conf/config.toml.bak-pre-multiuser-20261213` and `Jellyfin.Plugin.Webhook.xml.bak-pre-multiuser-20261213`.
+- **Verified:** a Navidrome play and two Jellyfin plays were attributed to the owner by name and reached Koito, ListenBrainz and Last.fm (`[OK]` for each).
+- **Not verified:** Plex (no Plex client available during the rollout), and attribution for a second user (none configured yet).
+- **Found:** a Jellyfin track skipped early is still scrobbled, because `PlaybackStop` carries no "counts as a listen" signal. This predates multi-user; filed as #14.
+- **July notes:** minimac's uncommitted Session 6 notes were committed in PR #13; minimac's checkout is back on `main`.
+
+### Still to do
+
+1. Add family members: read each person's Plex/Jellyfin name from the `[SKIP] ... unknown user` log, give Navidrome users a generated `navidrome_token` (`openssl rand -hex 16`), and run `lastfm-auth` for each Last.fm account. Confirm no Plex shared friend's name matches a configured `plex_user`.
+2. Verify Plex attribution (`Account.title`) on a real play.
+3. Optional: give the owner a longer `navidrome_token` (the current 11-character one triggers the startup warning).
 
 ---
 
 ## Next Steps
 
-1. **Verify multi-user support in production** (Session 8): real Plex/Jellyfin payloads, then deploy
-2. **Koito now-playing** — test Koito deduplication behaviour, then enable `forward_now_playing = true` in `config.toml` under `[koito]` if confirmed safe
-3. **Structured logging** (`tracing` crate) — nice-to-have for log aggregation
-4. **Test-count badge** — deferred; needs CI plumbing to parse `cargo test` output and push to a badge service (or a coverage tool)
-5. **Optional: code coverage badge** (`cargo-tarpaulin`/Codecov) — explicitly deferred, not yet started
-6. **Correct the test plan doc** — `docs/testing/2026-07-21-scrobble-target-trait-production-test-plan.md` describes a `[NOW]` success log line for now-playing forwarding that was never implemented (success is silent by design); update its "expect" blocks to match actual behavior
+1. **Add family members and verify Plex** (Session 8, "Still to do")
+2. **Jellyfin skip threshold** (#14): scrobble a `PlaybackStop` only after 50% of the track or 240 s
+3. **Koito now-playing** — test Koito deduplication behaviour, then enable `forward_now_playing = true` in `config.toml` under `[koito]` if confirmed safe
+4. **Structured logging** (`tracing` crate) — nice-to-have for log aggregation
+5. **Test-count badge** — deferred; needs CI plumbing to parse `cargo test` output and push to a badge service (or a coverage tool)
+6. **Optional: code coverage badge** (`cargo-tarpaulin`/Codecov) — explicitly deferred, not yet started
+7. **Correct the test plan doc** — `docs/testing/2026-07-21-scrobble-target-trait-production-test-plan.md` describes a `[NOW]` success log line for now-playing forwarding that was never implemented (success is silent by design); update its "expect" blocks to match actual behavior
 
-~~Complete Plex/Jellyfin auth testing~~ and ~~Test Plex/Jellyfin scrobbles~~ (#4, #5) — confirmed via curl-based regression testing in Session 6 (401 on wrong token, `[OK]` across all targets for both sources' scrobble and now-playing paths). Multi-user attribution on real payloads is still pending (Session 8).
+~~Complete Plex/Jellyfin auth testing~~ and ~~Test Plex/Jellyfin scrobbles~~ (#4, #5) — confirmed via curl-based regression testing in Session 6 (401 on wrong token, `[OK]` across all targets for both sources' scrobble and now-playing paths). Multi-user attribution is verified for Navidrome and Jellyfin; Plex is still untested (Session 8).
