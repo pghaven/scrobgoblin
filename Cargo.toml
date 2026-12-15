@@ -1,6 +1,6 @@
 [package]
 name = "scrobgoblin"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Webhook server that normalizes play events from Navidrome, Plex, and Jellyfin and fans them out to Koito, ListenBrainz, and Last.fm"
 license = "MIT"
