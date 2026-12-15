@@ -172,7 +172,7 @@ Test tracks (labeled "... regression check") are left in Koito/ListenBrainz/Last
 - Config: the `conf/` directory is mounted read-only at `/conf`, and the binary runs from there (see CLAUDE.md). The live config is multi-user (`[[users]]`).
 - Network: `proxiable` (Traefik), plus `extra_hosts: koito.geary.quest:host-gateway` for internal routing
 - `mem_limit: 128m` in `docker-compose.yml`; the real footprint is ~8 MB
-- GitHub mirror (`github.com/pghaven/scrobgoblin`) is a Forgejo push mirror authenticated with a GitHub fine-grained token (Contents + Workflows read/write on this repo). It silently stopped after 2026-07-23 when the original token expired (error: invalid username or token) and was resynced on 2026-12-14 with a new token. If GitHub falls behind, check Settings → Repository → Mirror settings on Forgejo first.
+- GitHub mirror (`github.com/pghaven/scrobgoblin`) is a Forgejo push mirror authenticated with a GitHub fine-grained token (Contents + Workflows read/write on this repo). It silently stopped after 2026-07-23 when the original token expired (error: invalid username or token) and was resynced on 2026-12-14 with a new token that has no expiration. If GitHub falls behind, check Settings → Repository → Mirror settings on Forgejo first.
 - Navidrome env vars: `ND_LISTENBRAINZ_BASEURL=http://host.docker.internal:4567`, `ND_LISTENBRAINZ_APIKEY=<webhook_token value>` (historical: `ND_LISTENBRAINZ_APIKEY` is no longer how the token is set. In legacy mode the token is the one entered in Navidrome → Personal → ListenBrainz; see README.)
 
 ## Session 7 — README Overhaul, License, and GitHub CI (2026-07-22)
