@@ -215,7 +215,7 @@ Now-playing failures are logged with `[NOW-FAIL]` and not retried.
 
 ## Retry behavior
 
-Each target is submitted independently. On failure, Scrobgoblin retries up to 3 times with backoff (1s → 4s). After 3 failures the event is logged and discarded. No persistence across restarts.
+Each target is submitted independently. A failed scrobble is tried up to 3 times in all, waiting 1 s and then 4 s between attempts. After the third failure the event is logged and discarded. Nothing is persisted across restarts.
 
 ## Security
 

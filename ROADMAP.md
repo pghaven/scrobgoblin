@@ -71,7 +71,7 @@ Jellyfin has no scrobble event, so every `PlaybackStop` past position 0 is scrob
 
 ---
 
-## 3 — Structured logging
+## Structured logging
 
 **Status:** Not started.
 

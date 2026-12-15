@@ -1,8 +1,8 @@
 # Scrobgoblin Handoff
 
-## Current Status (2026-05-31)
+## Current Status (2026-12-14)
 
-> Update 2026-12-13: multi-user support (Session 8) is deployed and verified in production for Navidrome and Jellyfin. The live config is multi-user, with only the owner configured so far. Plex is untested.
+Multi-user support (Session 8) is deployed and verified in production for Navidrome and Jellyfin. The live config is multi-user, with only the owner configured so far. Plex is untested.
 
 Scrobgoblin is deployed and working at `http://scrobgoblin:4567` (internal) / `https://scrobgoblin.geary.quest` (external via Traefik). Navidrome is configured to use it as its ListenBrainz endpoint. All three targets (Koito, ListenBrainz, Last.fm) are receiving scrobbles and now-playing notifications successfully. Memory footprint is ~8 MB, CPU is ~0% at idle.
 
@@ -171,7 +171,8 @@ Test tracks (labeled "... regression check") are left in Koito/ListenBrainz/Last
 - Container: `scrobgoblin`, port 4567, `restart: unless-stopped`
 - Config: the `conf/` directory is mounted read-only at `/conf`, and the binary runs from there (see CLAUDE.md). The live config is multi-user (`[[users]]`).
 - Network: `proxiable` (Traefik), plus `extra_hosts: koito.geary.quest:host-gateway` for internal routing
-- No mem_limit set — footprint is ~8 MB, well within safe range
+- `mem_limit: 128m` in `docker-compose.yml`; the real footprint is ~8 MB
+- GitHub mirror (`github.com/pghaven/scrobgoblin`) is a Forgejo push mirror authenticated with a GitHub fine-grained token (Contents + Workflows read/write on this repo). It silently stopped after 2026-07-23 when the original token expired (error: invalid username or token) and was resynced on 2026-12-14 with a new token. If GitHub falls behind, check Settings → Repository → Mirror settings on Forgejo first.
 - Navidrome env vars: `ND_LISTENBRAINZ_BASEURL=http://host.docker.internal:4567`, `ND_LISTENBRAINZ_APIKEY=<webhook_token value>` (historical: `ND_LISTENBRAINZ_APIKEY` is no longer how the token is set. In legacy mode the token is the one entered in Navidrome → Personal → ListenBrainz; see README.)
 
 ## Session 7 — README Overhaul, License, and GitHub CI (2026-07-22)
@@ -254,6 +255,5 @@ Reuse the current `server.webhook_token` as Paul's `navidrome_token` (his Navidr
 4. **Structured logging** (`tracing` crate) — nice-to-have for log aggregation
 5. **Test-count badge** — deferred; needs CI plumbing to parse `cargo test` output and push to a badge service (or a coverage tool)
 6. **Optional: code coverage badge** (`cargo-tarpaulin`/Codecov) — explicitly deferred, not yet started
-7. **Correct the test plan doc** — `docs/testing/2026-07-21-scrobble-target-trait-production-test-plan.md` describes a `[NOW]` success log line for now-playing forwarding that was never implemented (success is silent by design); update its "expect" blocks to match actual behavior
 
 ~~Complete Plex/Jellyfin auth testing~~ and ~~Test Plex/Jellyfin scrobbles~~ (#4, #5) — confirmed via curl-based regression testing in Session 6 (401 on wrong token, `[OK]` across all targets for both sources' scrobble and now-playing paths). Multi-user attribution is verified for Navidrome and Jellyfin; Plex is still untested (Session 8).

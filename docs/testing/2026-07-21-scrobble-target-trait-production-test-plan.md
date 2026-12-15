@@ -145,7 +145,7 @@ curl -i -X POST http://localhost:4567/1/submit-listens \
   }'
 ```
 
-Expect `200 OK`, and `[REQ] playing_now | Test Artist - Test Track ...` followed by `[NOW]` lines for ListenBrainz/Last.fm (whichever are configured) — Koito should NOT get a now-playing attempt unless `forward_now_playing = true` is explicitly set under `[koito]`.
+Expect `200 OK` and `[REQ] playing_now | Test Artist - Test Track ...`. A successful now-playing forward logs nothing more (only failures log, as `[NOW-FAIL]`), so confirm delivery on the target itself, e.g. ListenBrainz's `user/<user>/playing-now` endpoint. ListenBrainz and Last.fm (whichever are configured) should get the update; Koito should NOT get a now-playing attempt unless `forward_now_playing = true` is explicitly set under `[koito]`.
 
 Below-threshold scrobble (duration 10s — must NOT scrobble anywhere):
 
